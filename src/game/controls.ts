@@ -60,15 +60,16 @@ export function attachControls(
     originY = event.clientY
     width = element.clientWidth || 1
     height = element.clientHeight || 1
+    width = element.clientWidth || 1
+    height = element.clientHeight || 1
     pointerState.active = true
-    pointerState.x = 0
     pointerState.y = 0
     onStart()
   }
 
   const move = (event: PointerEvent): void => {
     if (event.pointerId !== pointerId) return
-    const nx = (event.clientX - originX) / (width * DRAG_RATIO_X)
+    const nx = pointerState.x + (event.clientX - originX) / (width * DRAG_RATIO_X)
     const ny = (event.clientY - originY) / (height * DRAG_RATIO_Y)
     pointerState.x = Math.max(-1, Math.min(1, nx))
     pointerState.y = Math.max(-1, Math.min(1, ny))
@@ -78,6 +79,8 @@ export function attachControls(
     if (event.pointerId !== pointerId) return
     pointerId = -1
     pointerState.active = false
+    // Releasing the thumb stops climbing instantly; the lateral trim holds.
+    pointerState.y = 0
   }
 
   const keyDown = (event: KeyboardEvent): void => {

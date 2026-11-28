@@ -32,7 +32,7 @@ function Hint({ visible }: { visible: boolean }): React.JSX.Element {
   return (
     <div className={`hud-hint ${visible ? 'show' : ''}`}>
       <span className='hud-hint-dot' />
-      drag anywhere · the balloon follows your thumb
+      drag to steer · hold up to burn, down to vent
     </div>
   )
 }

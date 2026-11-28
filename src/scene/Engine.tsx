@@ -9,8 +9,8 @@ import { run } from '../state/runStore'
 import { Balloon } from './Balloon'
 
 /** Fixed rig: the camera never rotates on its own and never changes its lens. */
-const OFFSET = { back: 125, right: 12, up: 11 }
-const LOOK = { ahead: 150, right: 3, up: 30 }
+const OFFSET = { back: 125, right: 0, up: 11 }
+const LOOK = { ahead: 150, right: 0, up: 30 }
 const FOV = 60
 
 export function Engine() {
@@ -44,8 +44,8 @@ export function Engine() {
     if (group != null) group.position.set(x, 0, altitude)
 
     const { position, look } = scratch.current
-    position.set(x * 0.75 + OFFSET.right, -OFFSET.back, altitude + OFFSET.up)
-    look.set(x * 0.75 + LOOK.right, LOOK.ahead, altitude + LOOK.up)
+    position.set(OFFSET.right, -OFFSET.back, altitude + OFFSET.up)
+    look.set(LOOK.right, LOOK.ahead, altitude + LOOK.up)
     camera.position.copy(position)
     camera.lookAt(look)
   })

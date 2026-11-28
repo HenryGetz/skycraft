@@ -10,10 +10,15 @@ import { groundHeight } from './terrain'
 
 /** Lowest the basket may fly above the ridge under it. */
 const GROUND_MARGIN = 55
-/** Drag response: how fast the balloon chases the finger, per second. */
-const FOLLOW = 9
+/** Lateral response: how fast the balloon chases the finger, per second. */
+const FOLLOW = 7.5
+/** Full-up drag asks for this climb rate, metres per second. */
+const CLIMB_RATE = 16
+/** Full-down drag asks for this sink rate, metres per second. */
+const SINK_RATE = 22
+/** Buoyancy inertia: how slowly the vertical speed answers the burner. */
+const VERTICAL_INERTIA = 0.55
 const KEY_LATERAL_SPEED = 1.5
-const KEY_ALTITUDE_SPEED = 640
 const BASE_SPEED = 34
 const TOP_SPEED = 118
 const SPEED_DISTANCE = 4200
@@ -22,7 +27,7 @@ const state = {
   lateral: 0,
   lateralTarget: 0,
   altitude: 620,
-  altitudeTarget: 620,
+  climb: 0,
   hover: 0,
   notifyAt: 0
 }
@@ -40,25 +45,29 @@ export function stepRunner(dt: number, held: Held, pointer: PointerState): void 
   }
 
   if (pointer.active) {
-    state.lateralTarget = pointer.x
-    // Screen down (positive y) descends; map the drag onto the altitude band.
-    const alt = ALT_MIN + (ALT_MAX - ALT_MIN) * (0.72 - pointer.y * 0.5)
-    state.altitudeTarget = Math.min(ALT_MAX, Math.max(ALT_MIN, alt))
+    state.lateralTarget = Math.min(1, Math.max(-1, pointer.x))
   }
 
   if (held.left) state.lateralTarget = Math.max(-1, state.lateralTarget - KEY_LATERAL_SPEED * dt)
   if (held.right) state.lateralTarget = Math.min(1, state.lateralTarget + KEY_LATERAL_SPEED * dt)
-  if (held.up) state.altitudeTarget = Math.min(ALT_MAX, state.altitudeTarget + KEY_ALTITUDE_SPEED * dt)
-  if (held.down) state.altitudeTarget = Math.max(ALT_MIN, state.altitudeTarget - KEY_ALTITUDE_SPEED * dt)
+
+  // Burner and vent control a climb *rate*; the envelope answers it slowly.
+  let rate = 0
+  if (pointer.active) rate = -pointer.y * (pointer.y < 0 ? CLIMB_RATE : SINK_RATE)
+  if (held.up) rate += CLIMB_RATE
+  if (held.down) rate -= SINK_RATE
+  state.climb += (rate - state.climb) * (1 - Math.exp(-VERTICAL_INERTIA * 3 * dt))
 
   state.lateral = approach(state.lateral, state.lateralTarget, FOLLOW, dt)
-  state.altitude = approach(state.altitude, state.altitudeTarget, FOLLOW * 0.8, dt)
+  state.altitude = Math.min(ALT_MAX, Math.max(ALT_MIN, state.altitude + state.climb * dt))
 
   const x = state.lateral * CORRIDOR_HALF_WIDTH
   // Never sink into a ridge: the flight follows the ground clearance instead.
   const ground = groundHeight(x, 0, run.distance)
-  state.altitude = Math.max(state.altitude, ground + GROUND_MARGIN)
-  state.altitudeTarget = Math.max(state.altitudeTarget, ground + GROUND_MARGIN)
+  if (state.altitude < ground + GROUND_MARGIN) {
+    state.altitude = ground + GROUND_MARGIN
+    state.climb = Math.max(0, state.climb)
+  }
 
   run.speed = BASE_SPEED + (TOP_SPEED - BASE_SPEED) * (1 - Math.exp(-run.distance / SPEED_DISTANCE))
   run.distance += run.speed * dt
