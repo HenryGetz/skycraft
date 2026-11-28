@@ -32,19 +32,19 @@ const KIND_MIX: readonly CloudKind[] = [
 ]
 
 const Z_RANGE: Record<CloudKind, readonly [number, number]> = {
-  cumulus: [480, 720],
-  stratus: [780, 960],
-  stratocumulus: [1020, 1200],
-  cirrus: [1520, 1780],
-  cumulonimbus: [380, 1320]
+  cumulus: [540, 660],
+  stratus: [800, 890],
+  stratocumulus: [1040, 1140],
+  cirrus: [1560, 1700],
+  cumulonimbus: [420, 1240]
 }
 
 const RADIUS: Record<CloudKind, readonly [number, number]> = {
-  cumulus: [26, 46],
-  stratus: [48, 72],
-  stratocumulus: [34, 58],
-  cirrus: [30, 44],
-  cumulonimbus: [52, 80]
+  cumulus: [34, 62],
+  stratus: [60, 92],
+  stratocumulus: [44, 72],
+  cirrus: [34, 50],
+  cumulonimbus: [58, 88]
 }
 
 function hash(value: number): number {

@@ -100,7 +100,7 @@ export function stepRunner(dt: number, held: Held, intents: Intent[]): void {
 
   const x = state.lateral * CORRIDOR_HALF_WIDTH
   let nearest: CloudKind | null = null
-  let nearestForward = 700
+  let nearestForward = 340
 
   for (const obstacle of getObstacles()) {
     const forward = obstacle.forward

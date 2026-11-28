@@ -51,7 +51,7 @@ void main() {
   col = mix(col, uRock, smoothstep(0.62, 0.95, h));
   float river = 1.0 - smoothstep(0.0, 0.045, abs(fract(vWorld.x * 0.00035 + 0.25) - 0.5));
   col = mix(col, vec3(0.24, 0.38, 0.46), river * 0.75);
-  float dist = length(vWorld.xy);
+  float dist = length(vec2(vWorld.x, vWorld.y - ${''}0.0));
   float fog = smoothstep(8000.0, 26000.0, dist);
   col = mix(col, uHaze, fog);
   gl_FragColor = vec4(col, 1.0);
@@ -89,7 +89,7 @@ export function Terrain() {
       material={material}
       frustumCulled={false}
     >
-      <planeGeometry args={[26000, 30000, 128, 128]} />
+      <planeGeometry args={[60000, 60000, 128, 128]} />
     </mesh>
   )
 }

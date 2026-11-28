@@ -24,19 +24,6 @@ uniform vec3 uHorizon;
 uniform vec3 uSunColor;
 varying vec3 vDir;
 
-float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-float noise(vec2 p) {
-  vec2 i = floor(p); vec2 f = fract(p);
-  vec2 u = f * f * (3.0 - 2.0 * f);
-  return mix(mix(hash(i), hash(i + vec2(1, 0)), u.x),
-             mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), u.x), u.y);
-}
-float fbm(vec2 p) {
-  float total = 0.0; float amp = 0.55;
-  for (int i = 0; i < 4; i++) { total += noise(p) * amp; p *= 2.07; amp *= 0.5; }
-  return total;
-}
-
 void main() {
   vec3 dir = normalize(vDir);
   float up = max(dir.z, 0.0);
@@ -47,8 +34,6 @@ void main() {
   col += uSunColor * pow(cosSun, 3.0) * 0.18;
   col += uSunColor * pow(cosSun, 90.0) * 0.45;
   col += uSunColor * pow(cosSun, 2600.0) * 7.0;
-  float veil = smoothstep(0.55, 0.95, fbm(dir.xy * 3.4 + dir.z * 1.7));
-  col = mix(col, vec3(0.96, 0.97, 1.0), veil * 0.16 * smoothstep(0.05, 0.4, up));
   gl_FragColor = vec4(col, 1.0);
 }
 `

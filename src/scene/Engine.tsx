@@ -8,7 +8,7 @@ import { CORRIDOR_HALF_WIDTH } from '../game/corridor'
 import { run } from '../state/runStore'
 import { Balloon } from './Balloon'
 
-const CAMERA_OFFSET = { back: 88, up: 6 }
+const CAMERA_OFFSET = { back: 80, right: 9, up: 7 }
 const LOOK_AHEAD = 86
 
 export function Engine() {
@@ -48,11 +48,11 @@ export function Engine() {
     const { position, look } = scratch.current
     const t = state.clock.elapsedTime
     position.set(
-      x * 0.32 + Math.sin(t * 0.4) * 0.35,
+      x * 0.32 + CAMERA_OFFSET.right + Math.sin(t * 0.4) * 0.4,
       -CAMERA_OFFSET.back,
       altitude + CAMERA_OFFSET.up
     )
-    look.set(x * 0.4, LOOK_AHEAD, altitude + 4)
+    look.set(x * 0.38 + 2, LOOK_AHEAD, altitude + 2)
 
     const ease = 1 - Math.exp(-4.5 * dt)
     camera.position.lerp(position, ease)
