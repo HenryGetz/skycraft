@@ -1,0 +1,7 @@
+node_modules/
+dist/
+*.local
+.DS_Store
+
+# local read-only clone of upstream @takram/three-geospatial for reference
+ref/
