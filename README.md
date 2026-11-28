@@ -1,16 +1,15 @@
 # Skycraft
 
-A mobile-first 3D endless runner. You pilot a hot air balloon through an endless
-sky corridor: swipe to weave between sculpted cumulus, duck under stratus shelves,
-and stay clear of the anvil of a cumulonimbus.
+A mobile-first 3D flight over an endless procedural landscape. You pilot a hot
+air balloon with your thumb: drag anywhere and the balloon follows, while the
+ground scrolls beneath and the speed keeps climbing.
 
 ## Controls
 
 | Gesture | Action |
 | --- | --- |
-| Swipe left / right | Step the balloon sideways across the corridor |
-| Swipe up | Climb a band (burner) |
-| Swipe down | Vent and sink |
+| Drag horizontally | The balloon tracks your thumb across the corridor |
+| Drag up / down | Climb or descend; the balloon always clears the ridges below it |
 | Arrow keys / WASD | Desktop fallback |
 | Esc | Pause |
 
@@ -18,29 +17,25 @@ and stay clear of the anvil of a cumulonimbus.
 
 - Vite + React 19 + TypeScript (strict)
 - three.js / @react-three/fiber, z-up local frame, metres
-- No backend: the run state lives in `src/state/runStore.ts`, best distance in `localStorage`
+- Custom volumetric cumulus pass (weather map × height profile × shape erosion,
+  Beer-Lambert extinction with a two-tap sun march), evaluated at scene scale so
+  individual clouds read whole
+- Procedural ridges: the same noise runs in the terrain vertex shader and on the
+  CPU for ground clearance
 
-## Structure
+## Dev
 
-```
-src/game/      simulation: corridor bounds, cloud field, obstacle hand-off, runner physics
-src/scene/     R3F world: sky dome, terrain, cloud field, balloon + camera rig
-src/state/     run store (single source of truth for HUD and engine)
-src/ui/        in-run HUD, pause modal, game over card
-```
-
-## Development
-
-```sh
+```bash
 pnpm install
 pnpm dev        # http://localhost:5199
-pnpm build      # typecheck + production bundle
-pnpm preview    # serve dist on :4173
+pnpm build      # typecheck + production build
 ```
 
 ## Deploy
 
-Pushes to `main` build and publish to GitHub Pages via
-`.github/workflows/pages.yml`. The site is served from
-https://henrygetz.github.io/skycraft/ — the workflow sets `GITHUB_ACTIONS=true`
-so Vite builds with the `/skycraft/` base path.
+Pushed to `main` builds and publishes through `.github/workflows/pages.yml`:
+
+https://henrygetz.github.io/skycraft/
+
+The workflow sets `GITHUB_ACTIONS=true` so Vite builds with the `/skycraft/`
+base path.
