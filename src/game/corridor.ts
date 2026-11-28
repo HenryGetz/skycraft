@@ -1,8 +1,8 @@
 /** Shared corridor geometry for the runner: player bounds and cloud bands. */
 
-export const CORRIDOR_HALF_WIDTH = 46
+export const CORRIDOR_HALF_WIDTH = 60
 export const ALT_MIN = 220
-export const ALT_MAX = 1400
+export const ALT_MAX = 1080
 /** Everything in front of the balloon is drawn up to this far. */
 export const SPAWN_AHEAD = 1400
 

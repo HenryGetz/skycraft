@@ -28,8 +28,9 @@ void main() {
   p.y += uDistance * 0.00045;
   float ridge = fbm(p * 1.7);
   float detail = fbm(p * 5.3 + 11.0);
-  float height = (ridge * 0.75 + detail * 0.25);
-  height = pow(height, 1.35) * 420.0;
+  float height = pow(ridge * 0.75 + detail * 0.25, 1.3) * 980.0;
+  // Corridor-scale spurs: 220 m features the pilot can weave around.
+  height += (fbm(p * 22.0 + 31.0) - 0.5) * 300.0;
   pos.z += height;
   vHeight = height;
   vWorld = pos;
@@ -46,7 +47,7 @@ varying vec3 vWorld;
 varying float vHeight;
 
 void main() {
-  float h = clamp(vHeight / 420.0, 0.0, 1.0);
+  float h = clamp(vHeight / 1180.0, 0.0, 1.0);
   vec3 col = mix(uLow, uHigh, smoothstep(0.05, 0.7, h));
   col = mix(col, uRock, smoothstep(0.62, 0.95, h));
   float river = 1.0 - smoothstep(0.0, 0.045, abs(fract(vWorld.x * 0.00035 + 0.25) - 0.5));
@@ -84,7 +85,6 @@ export function Terrain() {
 
   return (
     <mesh
-      rotation={[-Math.PI / 2, 0, 0]}
       position={[0, 6000, 0]}
       material={material}
       frustumCulled={false}

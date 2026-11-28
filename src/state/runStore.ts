@@ -1,14 +1,7 @@
 /** Single source of truth for the endless-runner loop. */
 import { useSyncExternalStore } from 'react'
 
-export type RunPhase = 'ready' | 'running' | 'crashed'
-
-export type CloudKind =
-  | 'cumulus'
-  | 'stratus'
-  | 'stratocumulus'
-  | 'cirrus'
-  | 'cumulonimbus'
+export type RunPhase = 'ready' | 'running'
 
 export type Quality = 'low' | 'mid' | 'high'
 
@@ -28,13 +21,9 @@ export interface RunSnapshot {
   band: 'low' | 'mid' | 'high'
   /** Name of the next major hazard ahead, or null. */
   hazard: string | null
-  /** Set when phase === 'crashed'. */
-  crash: { kind: CloudKind; reason: string } | null
   paused: boolean
   muted: boolean
   quality: Quality
-  /** Number of steering gestures so far, used by the onboarding hints. */
-  swipes: number
 }
 
 const BEST_KEY = 'skycraft.best'
@@ -56,11 +45,9 @@ export const run: RunSnapshot = {
   lateral: 0,
   band: 'low',
   hazard: null,
-  crash: null,
   paused: false,
   muted: false,
-  quality: 'mid',
-  swipes: 0
+  quality: 'mid'
 }
 
 type Listener = () => void
@@ -100,27 +87,7 @@ export function startRun(): void {
   run.lateral = 0
   run.band = 'low'
   run.hazard = null
-  run.crash = null
   run.paused = false
-  run.swipes = 0
-  notifyRun()
-}
-
-export function crashRun(kind: CloudKind, reason: string): void {
-  if (run.phase !== 'running') {
-    return
-  }
-  run.phase = 'crashed'
-  run.crash = { kind, reason }
-  run.speed = 0
-  if (run.distance > run.best) {
-    run.best = Math.round(run.distance)
-    try {
-      window.localStorage.setItem(BEST_KEY, String(run.best))
-    } catch {
-      // storage can be unavailable in private mode
-    }
-  }
   notifyRun()
 }
 

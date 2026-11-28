@@ -38,30 +38,27 @@ export function Balloon({
   const light = useRef<PointLight>(null)
   const group = useRef<Group>(null)
 
-  useFrame((state, delta) => {
+  useFrame((_state, delta) => {
     flare.current = Math.max(0, flare.current - delta * 1.8)
     const value = flare.current
-    const scale = 0.4 + value * 1.7 + Math.sin(state.clock.elapsedTime * 22) * 0.08 * value
+    const scale = 0.4 + value * 1.7
     if (flame.current != null) {
       flame.current.scale.set(scale, 0.6 + value * 2.0, scale)
       flame.current.visible = value > 0.02
     }
     if (light.current != null) light.current.intensity = 8 + value * 110
-    if (group.current != null) {
-      group.current.rotation.z = Math.sin(state.clock.elapsedTime * 0.9) * 0.025
-      group.current.rotation.x = Math.sin(state.clock.elapsedTime * 0.63) * 0.018
-    }
+    if (group.current != null) group.current.rotation.set(0, 0, 0)
   })
 
   return (
     <group ref={group}>
-      <group rotation={[-Math.PI / 2, 0, 0]}>
+      <group rotation={[Math.PI / 2, 0, 0]}>
       <mesh>
         <latheGeometry args={[ENVELOPE, 44]} />
         <meshStandardMaterial
           color='#d1503a'
-          emissive='#48170e'
-          emissiveIntensity={0.4}
+          emissive='#6b2415'
+          emissiveIntensity={0.75}
           side={2}
           roughness={0.92}
           metalness={0.02}
@@ -73,12 +70,6 @@ export function Balloon({
         <meshStandardMaterial color='#f4e8d2' side={2} roughness={0.9} />
       </mesh>
 
-      {[0.62, 0.72, 0.82].map(offset => (
-        <mesh key={offset}>
-          <latheGeometry args={[ENVELOPE, 3, Math.PI * offset, 0.05]} />
-          <meshStandardMaterial color='#28455c' side={2} roughness={0.8} />
-        </mesh>
-      ))}
       </group>
 
       {[0, 1, 2, 3].map(index => {

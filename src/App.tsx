@@ -14,7 +14,7 @@ export default function App() {
           powerPreference: 'high-performance',
           toneMappingExposure: 1
         }}
-        camera={{ fov: 60, near: 0.4, far: 42000, position: [0, -26, 8] }}
+        camera={{ fov: 60, near: 1, far: 90000, position: [9, -80, 627] }}
       >
         <Scene />
       </Canvas>

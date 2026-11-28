@@ -8,8 +8,7 @@ import {
   useRun
 } from '../state/runStore'
 
-const ALT_MIN = 260
-const ALT_MAX = 2600
+import { ALT_MAX, ALT_MIN } from '../game/corridor'
 
 function formatDistance(value: number): string {
   return Math.round(value).toLocaleString('en-US')
@@ -29,17 +28,11 @@ function PauseIcon(): React.JSX.Element {
   )
 }
 
-function Onboarding(): React.JSX.Element {
+function Hint({ visible }: { visible: boolean }): React.JSX.Element {
   return (
-    <div className='hud-onboarding'>
-      <h1>Skycraft</h1>
-      <p>Swipe to steer. Dodge the storms.</p>
-      <div className='hud-ghost' aria-hidden='true'>
-        <span className='ghost up'>↑</span>
-        <span className='ghost left'>←</span>
-        <span className='ghost down'>↓</span>
-        <span className='ghost right'>→</span>
-      </div>
+    <div className={`hud-hint ${visible ? 'show' : ''}`}>
+      <span className='hud-hint-dot' />
+      drag anywhere · the balloon follows your thumb
     </div>
   )
 }
@@ -49,7 +42,7 @@ export function Hud() {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
-      if (event.code === 'Escape' && run.phase !== 'crashed') {
+      if (event.code === 'Escape') {
         setPaused(!run.paused)
       }
     }
@@ -57,7 +50,7 @@ export function Hud() {
     return () => window.removeEventListener('keydown', onKey)
   }, [run.phase, run.paused])
 
-  const showHud = run.phase !== 'crashed' && !run.paused
+  const showHud = !run.paused
 
   return (
     <div className='hud'>
@@ -92,11 +85,11 @@ export function Hud() {
           </div>
 
           {run.hazard != null && <div className='hud-hazard'>{run.hazard}</div>}
-          {run.phase === 'ready' && <Onboarding />}
+          <Hint visible={run.distance < 160} />
         </>
       )}
 
-      {run.paused && run.phase !== 'crashed' && (
+      {run.paused && (
         <div className='hud-modal-wrap' data-ui>
           <div className='hud-modal'>
             <h2>Paused</h2>
@@ -126,21 +119,6 @@ export function Hud() {
         </div>
       )}
 
-      {run.phase === 'crashed' && (
-        <div className='hud-modal-wrap' data-ui>
-          <div className='hud-modal'>
-            <h2>Run ended</h2>
-            <div className='hud-score'>{formatDistance(run.distance)} m</div>
-            <p className='hud-muted'>
-              {run.crash?.reason ?? 'Lost to the weather.'} · best{' '}
-              {formatDistance(run.best)} m
-            </p>
-            <button className='hud-button primary large' onClick={startRun}>
-              Fly again
-            </button>
-          </div>
-        </div>
-      )}
     </div>
   )
 }

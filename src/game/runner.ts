@@ -4,19 +4,19 @@ import {
   CORRIDOR_HALF_WIDTH,
   bandOf
 } from './corridor'
-import { getObstacles } from './obstacles'
-import {
-  crashRun,
-  notifyRun,
-  run,
-  startRun,
-  type CloudKind
-} from '../state/runStore'
-import type { Held, Intent } from './controls'
+import { notifyRun, run, startRun } from '../state/runStore'
+import type { Held, PointerState } from './controls'
+import { groundHeight } from './terrain'
 
-const LATERAL_STEP = 0.5
-const ALTITUDE_STEP = 240
-const SWIPE = 0.34
+/** Lowest the basket may fly above the ridge under it. */
+const GROUND_MARGIN = 55
+/** Drag response: how fast the balloon chases the finger, per second. */
+const FOLLOW = 9
+const KEY_LATERAL_SPEED = 1.5
+const KEY_ALTITUDE_SPEED = 640
+const BASE_SPEED = 34
+const TOP_SPEED = 118
+const SPEED_DISTANCE = 4200
 
 const state = {
   lateral: 0,
@@ -27,97 +27,57 @@ const state = {
   notifyAt: 0
 }
 
-const HAZARD_LABEL: Record<CloudKind, string> = {
-  cumulus: 'Cumulus wall',
-  stratus: 'Stratus shelf',
-  stratocumulus: 'Cumulus street',
-  cirrus: 'Cirrus veil',
-  cumulonimbus: 'Storm front'
-}
-
-export function resetRunner(): void {
-  state.lateral = 0
-  state.lateralTarget = 0
-  state.altitude = 620
-  state.altitudeTarget = 620
-  state.notifyAt = 0
-}
-
 function approach(current: number, target: number, rate: number, dt: number): number {
   return current + (target - current) * (1 - Math.exp(-rate * dt))
 }
 
-export function stepRunner(dt: number, held: Held, intents: Intent[]): void {
+export function stepRunner(dt: number, held: Held, pointer: PointerState): void {
   if (run.paused) return
+  if (run.phase === 'ready') startRun()
 
-  if (run.phase === 'ready' && intents.length > 0) {
-    startRun()
-  }
-  if (run.phase === 'crashed') {
-    if (intents.length > 0) startRun()
-    return
+  if (state.hover === 0 && run.distance === 0) {
+    state.hover = 1
   }
 
-  if (run.phase === 'ready') {
-    state.hover += dt
-    run.altitude = 620 + Math.sin(state.hover * 0.7) * 3
-    run.lateral = Math.sin(state.hover * 0.35) * 0.18
-    run.speed = 0
-    return
+  if (pointer.active) {
+    state.lateralTarget = pointer.x
+    // Screen down (positive y) descends; map the drag onto the altitude band.
+    const alt = ALT_MIN + (ALT_MAX - ALT_MIN) * (0.72 - pointer.y * 0.5)
+    state.altitudeTarget = Math.min(ALT_MAX, Math.max(ALT_MIN, alt))
   }
 
-  for (const intent of intents) {
-    run.swipes += 1
-    switch (intent) {
-      case 'left':
-        state.lateralTarget = Math.max(-1, state.lateralTarget - LATERAL_STEP)
-        break
-      case 'right':
-        state.lateralTarget = Math.min(1, state.lateralTarget + LATERAL_STEP)
-        break
-      case 'up':
-        state.altitudeTarget = Math.min(ALT_MAX, state.altitudeTarget + ALTITUDE_STEP)
-        break
-      case 'down':
-        state.altitudeTarget = Math.max(ALT_MIN, state.altitudeTarget - ALTITUDE_STEP)
-        break
-    }
-  }
+  if (held.left) state.lateralTarget = Math.max(-1, state.lateralTarget - KEY_LATERAL_SPEED * dt)
+  if (held.right) state.lateralTarget = Math.min(1, state.lateralTarget + KEY_LATERAL_SPEED * dt)
+  if (held.up) state.altitudeTarget = Math.min(ALT_MAX, state.altitudeTarget + KEY_ALTITUDE_SPEED * dt)
+  if (held.down) state.altitudeTarget = Math.max(ALT_MIN, state.altitudeTarget - KEY_ALTITUDE_SPEED * dt)
 
-  if (held.left) state.lateralTarget = Math.max(-1, state.lateralTarget - SWIPE * dt)
-  if (held.right) state.lateralTarget = Math.min(1, state.lateralTarget + SWIPE * dt)
-  if (held.up) state.altitudeTarget = Math.min(ALT_MAX, state.altitudeTarget + 320 * dt)
-  if (held.down) state.altitudeTarget = Math.max(ALT_MIN, state.altitudeTarget - 320 * dt)
+  state.lateral = approach(state.lateral, state.lateralTarget, FOLLOW, dt)
+  state.altitude = approach(state.altitude, state.altitudeTarget, FOLLOW * 0.8, dt)
 
-  state.lateral = approach(state.lateral, state.lateralTarget, 5.2, dt)
-  state.altitude = approach(state.altitude, state.altitudeTarget, 3.4, dt)
+  const x = state.lateral * CORRIDOR_HALF_WIDTH
+  // Never sink into a ridge: the flight follows the ground clearance instead.
+  const ground = groundHeight(x, 0, run.distance)
+  state.altitude = Math.max(state.altitude, ground + GROUND_MARGIN)
+  state.altitudeTarget = Math.max(state.altitudeTarget, ground + GROUND_MARGIN)
 
-  run.speed = 32 + 42 * (1 - Math.exp(-run.distance / 5000))
+  run.speed = BASE_SPEED + (TOP_SPEED - BASE_SPEED) * (1 - Math.exp(-run.distance / SPEED_DISTANCE))
   run.distance += run.speed * dt
   run.lateral = state.lateral
   run.altitude = state.altitude
   run.band = bandOf(run.altitude)
+  run.hazard = null
 
-  const x = state.lateral * CORRIDOR_HALF_WIDTH
-  let nearest: CloudKind | null = null
-  let nearestForward = 340
-
-  for (const obstacle of getObstacles()) {
-    const forward = obstacle.forward
-    if (forward > -30 && forward < nearestForward) {
-      nearestForward = forward
-      nearest = obstacle.kind
+  if (run.distance > run.best) {
+    const previous = run.best
+    run.best = Math.round(run.distance)
+    if (Math.floor(run.best / 100) !== Math.floor(previous / 100)) {
+      try {
+        window.localStorage.setItem('skycraft.best', String(run.best))
+      } catch {
+        // storage can be unavailable in private mode
+      }
     }
-    if (Math.abs(forward) > 34) continue
-    const dx = obstacle.x - x
-    const dz = obstacle.z - state.altitude
-    const reach = obstacle.radius + 6
-    if (dx * dx + dz * dz > reach * reach) continue
-    crashRun(obstacle.kind, `Hit a ${obstacle.kind} at ${Math.round(run.distance)} m`)
-    return
   }
-
-  run.hazard = nearest == null ? null : HAZARD_LABEL[nearest]
 
   const now = performance.now()
   if (now - state.notifyAt > 66) {
