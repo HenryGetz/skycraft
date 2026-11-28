@@ -1,22 +1,16 @@
 {
-  "name": "cloudstudies",
+  "name": "skycraft",
   "private": true,
   "version": "0.1.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc -b && vite build",
+    "build": "tsc --noEmit && vite build",
     "preview": "vite preview"
   },
   "dependencies": {
     "@react-three/drei": "^10.7.9",
     "@react-three/fiber": "^9.8.2",
-    "@react-three/postprocessing": "^3.2.2",
-    "@takram/three-atmosphere": "^0.19.1",
-    "@takram/three-clouds": "^0.7.6",
-    "@takram/three-geospatial": "^0.9.1",
-    "@takram/three-geospatial-effects": "^0.6.4",
-    "postprocessing": "^6.39.6",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "three": "^0.187.0"
