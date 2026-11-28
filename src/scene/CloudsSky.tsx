@@ -69,14 +69,7 @@ float noise3(vec3 x) {
 }
 
 float fbm3(vec3 p) {
-  float sum = 0.0;
-  float amp = 0.5;
-  for (int i = 0; i < 3; i++) {
-    sum += noise3(p) * amp;
-    p *= 2.03;
-    amp *= 0.5;
-  }
-  return sum;
+  return noise3(p) * 0.55 + noise3(p * 2.03) * 0.3;
 }
 
 float density(vec3 p) {
@@ -131,25 +124,23 @@ void main() {
     return;
   }
 
-  float dt = (t1 - t0) / 48.0;
+  float dt = (t1 - t0) / 18.0;
   float transmittance = 1.0;
   vec3 accum = vec3(0.0);
   float jitter = 0.5;
 
-  for (int i = 0; i < 48; i++) {
+  for (int i = 0; i < 18; i++) {
     float t = t0 + dt * (float(i) + jitter);
     vec3 p = uCameraPos + dir * t;
     float d = density(p);
     if (d > 0.003) {
-      float ao = 0.0;
-      ao += density(p + uSunDir * 34.0);
-      ao += density(p + uSunDir * 96.0) * 1.4;
-      float sunT = exp(-ao * 1.15);
+      float ao = density(p + uSunDir * 96.0);
+      float sunT = exp(-ao * 2.6);
       float powder = 1.0 - exp(-d * 5.0);
       float phase = 0.6 + 0.4 * pow(max(dot(dir, uSunDir), 0.0), 4.0);
       vec3 lit = mix(uCloudShadow, uCloudLit, sunT);
       vec3 sampleColor = lit * phase * mix(0.72, 1.0, powder);
-      float alpha = 1.0 - exp(-d * dt * 0.02);
+      float alpha = 1.0 - exp(-d * dt * 0.024);
       accum += sampleColor * alpha * transmittance;
       transmittance *= 1.0 - alpha;
       if (transmittance < 0.02) break;

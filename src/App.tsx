@@ -8,7 +8,7 @@ export default function App() {
     <div className='app'>
       <Canvas
         className='sky'
-        dpr={[1, 2]}
+        dpr={[1, 1.5]}
         gl={{
           antialias: true,
           powerPreference: 'high-performance',
