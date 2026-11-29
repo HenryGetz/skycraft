@@ -1,5 +1,64 @@
 # Changelog
 
+## 0.6.0
+
+- Terrain field: one set of constants now generates both the JS height function
+  and the GLSL that displaces the grid, so the shader can no longer disagree
+  with the shoreline the trees are placed against (the last drift put forest
+  50 m above the water the GPU drew). The field gains a third continental
+  octave, an island envelope so land groups into archipelagos, ridged
+  multifractal crests sharpened by `pow(range, 1.8)` and a 90 m micro octave.
+  Measured across the five biomes: 61-84% dry, peaks 681-723 m, steep ground
+  15-21%, shoreline under 0.4 m of relief limited to 0.1-0.3% of the tile.
+- Terrain colour: heather/forest greens replace the olive grass ramp, stone is
+  neutral grey-brown and appears where the ground is steeper than 0.72,
+  valley floors and creases darken by up to 26%, snow shadows go blue-grey
+  instead of white, sand is a sliver only on near-flat ground below 4 m, and
+  the sun term carries real directional contrast against a sky-tinted ambient.
+- Scenery: trees are 10-18 m pines (was 15-27 m), placed in clumps of three at
+  a controlled per-row rate inside a 1.4 km band, so the canopy reads as
+  woodland patches instead of evenly spaced individual plants. Budget: 800
+  pines / 110 broadleaf / 200 boulders on the high tier.
+- Terrain scrolling: the grid snaps to its 26 m step and carries the remainder
+  in the mesh transform, with curvature taken from the post-transform world
+  position. The surface now slides every frame instead of jumping a cell.
+- Triangles: 332-403k down to 119.5k in clear weather (121k with rain): the
+  water plane was 100k triangles for a flat sheet (224 -> 64 segments), the
+  terrain grid is 160x160 at the same 26 m step, broadleaf canopies are one
+  lobe, and the cloud pools are authored 80-triangle puffs.
+- Clouds: hazard clouds are hand-written puff blueprints instead of random
+  vertical stacks, so every secondary puff overlaps its core and nothing
+  detaches into a floating disc. Aspect ratios: cumulus 2.2:1:1.4, stratus
+  4:0.45:1.8, cumulonimbus a dark slate tower (#475569 body, #1e293b belly)
+  with a wide anvil, shear a cool silver streak.
+- iOS: long-press no longer raises the selection loupe. Non-passive
+  touchstart/touchmove guards on the canvas cancel the gesture unless the
+  touch lands on a button, and the selection/callout locks are global.
+- Shaders: GLSL ES 3.0 reserves `sample` and `active`; the terrain, water and
+  rain vertex shaders used both, which is why rain only failed to compile once
+  the first storm arrived.
+- Sky: a three-stop vertical gradient (horizon, mid, zenith) with authored
+  palettes per weather family. Hue-sanitising is gone; fog colour is the
+  horizon stop mixed 34% toward mid, never toward the zenith, which is what
+  produced the olive and purple skies.
+- Sun: a 150 s day drives elevation 70 -> 16 degrees and azimuth 180 -> 310,
+  so golden hour is a low sun on the same single direction vector every
+  system reads.
+- Burner: the flat additive halo disc is gone; the flame is a two-shell lathe
+  teardrop (3.4 m outer, 1.85 m core) with a warm interior rim inside the
+  envelope mouth. Net one draw call less than before.
+- Thermal wisps: closed glassy ring tubes became four open ribbons per column
+  with edge and fresnel fades, so updrafts dissolve instead of showing their
+  silhouette. Motes are larger, warmer and brighter.
+- Lightning: three preallocated bolts, each a white core plus a wide blue glow
+  ribbon with two flashes over 220 ms, jagged 16-point channel and two
+  branches. Bolts start at the base of the nearest visible cumulonimbus and
+  add no draw calls when idle.
+- Storms: cumulonimbus are 10% larger, darker, and a third of storm towers
+  spawn as clusters of three; camera micro-shake follows the flash.
+- Verified headless (SwiftShader, DPR 2): screenshots of clear, golden hour,
+  storm and rain; draw calls and triangle count recorded below in the run log.
+
 ## 0.5.0
 
 - Terrain field: the dry side of the land mask now rises to 70 m instead of

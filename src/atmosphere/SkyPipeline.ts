@@ -13,8 +13,9 @@ import type { WeatherParams } from '../types'
 /**
  * The sky: one full-screen quad, one draw call.
  *
- * The gradient is analytic (three mixes of two authored display colours, plus a
- * sun glow band). Backdrop clouds are two taps into the pre-baked cloud atlas,
+ * The gradient is analytic: three authored stops (horizon, mid, zenith), each
+ * pair mixed in its own elevation band so warm and cool never meet, plus a
+ * sun glow band. Backdrop clouds are two taps into the pre-baked cloud atlas,
  * projected on the deck altitude and scrolling with the wind. No FBM loop, no
  * raymarch, and nothing that can paint a hue outside the palette.
  */
@@ -33,6 +34,7 @@ uniform mat4 uCameraMatrix;
 uniform vec3 uCameraPos;
 uniform vec3 uSunDir;
 uniform vec3 uZenith;
+uniform vec3 uMid;
 uniform vec3 uHorizon;
 uniform vec3 uSunColor;
 uniform vec3 uFogColor;
@@ -50,8 +52,12 @@ void main() {
   view /= view.w;
   vec3 dir = normalize((uCameraMatrix * vec4(view.xyz, 0.0)).xyz);
 
-  float up = max(dir.y, 0.0);
-  vec3 color = mix(uHorizon, uZenith, pow(up, 0.48));
+  // Three authored stops. The horizon/mid pair resolves below 0.24 elevation
+  // and the mid/zenith pair takes over above 0.16, so the warm horizon and the
+  // blue zenith never meet directly and cannot blend through olive or mauve.
+  float up = clamp(dir.y, 0.0, 1.0);
+  vec3 color = mix(uHorizon, uMid, smoothstep(0.0, 0.24, up));
+  color = mix(color, uZenith, smoothstep(0.16, 0.9, up));
 
   // Horizon haze: the band is the exact fog colour of the terrain, so distant
   // ridges dissolve into the sky instead of ending on a wall.
@@ -81,7 +87,9 @@ void main() {
   cover *= smoothstep(0.05, 0.2, dir.y);
   cover *= 1.0 - uDarkness * 0.5;
 
-  vec3 cloud = mix(uFogColor, vec3(1.0), smoothstep(0.06, 0.55, dir.y));
+  // Storm clouds go slate with the sky instead of staying sunlit white.
+  vec3 litCloud = mix(vec3(1.0), uMid * 0.82, clamp(uDarkness * 1.1, 0.0, 0.94));
+  vec3 cloud = mix(uFogColor, litCloud, smoothstep(0.06, 0.55, dir.y));
   cloud = mix(cloud * 0.7, cloud, smoothstep(0.15, 0.8, field));
   color = mix(color, cloud, cover * 0.9);
 
@@ -108,8 +116,9 @@ export class SkyPipeline {
         uCameraMatrix: { value: null },
         uCameraPos: { value: new Vector3() },
         uSunDir: { value: this.sunDirection },
-        uZenith: { value: new Color('#2563eb') },
-        uHorizon: { value: new Color('#cfe6f7') },
+        uZenith: { value: new Color('#1d4ed8') },
+        uMid: { value: new Color('#60a5fa') },
+        uHorizon: { value: new Color('#dbeafe') },
         uSunColor: { value: new Color('#fff1dd') },
         uFogColor: { value: new Color('#cbd8e4') },
         uClouds: { value: clouds },
@@ -139,6 +148,8 @@ export class SkyPipeline {
 
     const zenith = uniforms.uZenith.value as Color
     zenith.setHex(weather.zenithColor)
+    const mid = uniforms.uMid.value as Color
+    mid.setHex(weather.midColor)
     const horizon = uniforms.uHorizon.value as Color
     horizon.setHex(weather.horizonColor)
     ;(uniforms.uFogColor.value as Color).setHex(weather.fogColor)

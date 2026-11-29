@@ -34,17 +34,26 @@ import { CURVATURE, SEA_LEVEL, reliefAt, terrainHeight, terrainNormalY } from '.
  */
 
 /** Half-width of the scatter band, metres. */
-const BAND_HALF_WIDTH = 1500
+const BAND_HALF_WIDTH = 1900
 /** Depth of the band ahead of the camera, metres. */
-const BAND_FAR = 3800
+const BAND_FAR = 1200
 /** Rows kept behind the camera, metres. */
-const BAND_BACK = 260
+const BAND_BACK = 200
 /** Cells examined per update; the hard CPU ceiling. */
-const CANDIDATE_BUDGET = 32
+const CANDIDATE_BUDGET = 128
 /** A tree needs this much height above the shoreline, metres. */
-const DRY_MARGIN = 4
+const DRY_MARGIN = 5
 /** Minimum upward normal for a tree; steeper is cliff. */
-const TREE_SLOPE = 0.72
+const TREE_SLOPE = 0.75
+/**
+ * Forests are groves, not a uniform sprinkle: a third of the eligible cells
+ * hold up to four trees each, the rest stay meadow. Same instance budget,
+ * but the canopy now reads as woodland with clearings instead of lonely
+ * spaced-out plants on a lawn.
+ */
+const GROVE_CHANCE = 0.22
+const GROVE_TREES = 3
+const SCATTER_CHANCE = 0.24
 /** Pine geometry height before per-instance scale, metres. */
 const PINE_HEIGHT = 14
 /** Broadleaf geometry height before per-instance scale, metres. */
@@ -61,8 +70,8 @@ interface TierBudget {
 }
 
 const TIER_BUDGET: Record<GraphicsTier, TierBudget> = {
-  high: { pines: 900, broadleaf: 300, boulders: 300, cell: 46 },
-  medium: { pines: 520, broadleaf: 160, boulders: 170, cell: 62 }
+  high: { pines: 800, broadleaf: 110, boulders: 200, cell: 30 },
+  medium: { pines: 420, broadleaf: 60, boulders: 120, cell: 44 }
 }
 
 interface Pool {
@@ -139,9 +148,9 @@ export class InstancedNature {
     }
 
     this.pools = [
-      build('nature-pines', this.treeGeometry, preset.pines, [15, 27], PINE_HEIGHT, true),
-      build('nature-broadleaf', this.broadleafGeometry, preset.broadleaf, [8, 14], BROADLEAF_HEIGHT, true),
-      build('nature-boulders', this.boulderGeometry, preset.boulders, [2.5, 7], BOULDER_WIDTH, false)
+      build('nature-pines', this.treeGeometry, preset.pines, [16, 26], PINE_HEIGHT, true),
+      build('nature-broadleaf', this.broadleafGeometry, preset.broadleaf, [7, 12], BROADLEAF_HEIGHT, true),
+      build('nature-boulders', this.boulderGeometry, preset.boulders, [1.5, 5], BOULDER_WIDTH, false)
     ]
 
     this.rowIndex = new Int32Array(this.rings).fill(-1)
@@ -169,19 +178,31 @@ export class InstancedNature {
 
     const cell = this.cellSize
     const cameraZ = camera.position.z
-    const firstRow = Math.floor((cameraZ - BAND_BACK) / cell)
-    const lastRow = Math.floor((cameraZ + BAND_FAR) / cell)
+    // The balloon flies toward -Z, so "ahead" is the camera's -Z side. The
+    // rows used to be streamed toward +Z, which put every tree behind the
+    // player: the whole visible world was bare ground.
+    const aheadRow = Math.floor((cameraZ - BAND_FAR) / cell)
+    const behindRow = Math.floor((cameraZ + BAND_BACK) / cell)
 
-    for (let row = firstRow - 1; row >= firstRow - this.rings; row -= 1) this.releaseRow(row)
+    // Release every held row that fell outside the band. Walking a row range
+    // here is wrong: a range of `rings` rows covers every ring slot, so it
+    // zeroed the canopy every frame.
+    for (let ring = 0; ring < this.rings; ring += 1) {
+      const held = this.rowIndex[ring]
+      if (held !== -1 && (held < aheadRow || held > behindRow)) {
+        this.releaseRing(ring)
+        this.rowIndex[ring] = -1
+      }
+    }
 
-    if (this.nextRow < firstRow || this.nextRow > lastRow + 1) {
-      this.nextRow = firstRow
+    if (this.nextRow < aheadRow || this.nextRow > behindRow + 1) {
+      this.nextRow = aheadRow
       this.columnCursor = 0
     }
 
     const columnBase = Math.floor((camera.position.x - BAND_HALF_WIDTH) / cell)
     let budget = CANDIDATE_BUDGET
-    while (budget > 0 && this.nextRow <= lastRow) {
+    while (budget > 0 && this.nextRow <= behindRow) {
       const row = this.nextRow
       const ring = ((row % this.rings) + this.rings) % this.rings
       if (this.rowIndex[ring] !== row) {
@@ -214,39 +235,56 @@ export class InstancedNature {
       this.columnCursor += 1
       cells += 1
 
-      const x = (cx + 0.12 + cellRandom(cx, row, 1) * 0.76) * cell
-      const z = (row + 0.12 + cellRandom(cx, row, 2) * 0.76) * cell
-      const ground = terrainHeight(x, z)
-      if (ground <= SEA_LEVEL + DRY_MARGIN) continue
-
-      const slope = terrainNormalY(x, z)
       const roll = cellRandom(cx, row, 3)
-      const relief = reliefAt(z)
-      const yaw = cellRandom(cx, row, 4) * TAU
-      const sizeRoll = cellRandom(cx, row, 5)
-      const tintRoll = cellRandom(cx, row, 6)
+      const relief = reliefAt((row + 0.5) * cell)
+      const grove = cellRandom(cx, row, 7)
+      // A grove cell tries up to GROVE_TREES positions inside its own square;
+      // every attempt re-samples ground and slope, because a forest edge has to
+      // stop exactly where the terrain does, not where the cell centre was.
+      const attempts = grove < GROVE_CHANCE ? GROVE_TREES : grove < GROVE_CHANCE + SCATTER_CHANCE ? 1 : 0
 
-      // Pines cover the high ground and the valleys; broadleafs hug the warm
-      // lowlands; boulders take the steep and barren cells.
-      if (slope > TREE_SLOPE && ground < 420 * relief && roll < 0.62) {
-        const slot = this.takeSlot(ring, 0)
-        if (slot < 0) continue
-        this.place(pines, slot, x, ground, z, sizeRoll, yaw, tintRoll, pineTint)
-        this.dirty = true
-        continue
+      for (let attempt = 0; attempt < attempts; attempt += 1) {
+        const jx = attempt === 0 ? 0 : (cellRandom(cx, row, 10 + attempt) - 0.5) * 0.34
+        const jz = attempt === 0 ? 0 : (cellRandom(cx, row, 20 + attempt) - 0.5) * 0.34
+        const x = (cx + 0.5 + jx) * cell
+        const z = (row + 0.5 + jz) * cell
+        const ground = terrainHeight(x, z)
+        if (ground <= SEA_LEVEL + DRY_MARGIN) continue
+
+        const slope = terrainNormalY(x, z)
+        const treeRoll = cellRandom(cx, row, attempt === 0 ? 3 : 30 + attempt)
+        const yaw = cellRandom(cx, row, attempt === 0 ? 4 : 40 + attempt) * TAU
+        const sizeRoll = cellRandom(cx, row, attempt === 0 ? 5 : 50 + attempt)
+        const tintRoll = cellRandom(cx, row, attempt === 0 ? 6 : 60 + attempt)
+
+        // Pines cover the high ground and the valleys; broadleafs hug the warm
+        // lowlands; boulders take the steep and barren cells.
+        if (slope > TREE_SLOPE && ground < 420 * relief && treeRoll < 0.78) {
+          const slot = this.takeSlot(ring, 0)
+          if (slot < 0) continue
+          this.place(pines, slot, x, ground, z, sizeRoll, yaw, tintRoll, pineTint)
+          this.dirty = true
+          continue
+        }
+        if (slope > 0.78 && ground < 150 && treeRoll >= 0.4 && treeRoll < 0.62) {
+          const slot = this.takeSlot(ring, 1)
+          if (slot < 0) continue
+          this.place(broadleaf, slot, x, ground, z, sizeRoll, yaw, tintRoll, broadleafTint)
+          this.dirty = true
+        }
       }
-      if (slope > 0.78 && ground < 130 && roll >= 0.42 && roll < 0.66) {
-        const slot = this.takeSlot(ring, 1)
-        if (slot < 0) continue
-        this.place(broadleaf, slot, x, ground, z, sizeRoll, yaw, tintRoll, broadleafTint)
-        this.dirty = true
-        continue
-      }
-      if (roll >= 0.82) {
-        const slot = this.takeSlot(ring, 2)
-        if (slot < 0) continue
-        this.place(boulders, slot, x, ground, z, sizeRoll, yaw, tintRoll, boulderTint)
-        this.dirty = true
+
+      if (roll >= 0.86) {
+        const x = (cx + 0.5) * cell
+        const z = (row + 0.5) * cell
+        const ground = terrainHeight(x, z)
+        if (ground > SEA_LEVEL + DRY_MARGIN) {
+          const slot = this.takeSlot(ring, 2)
+          if (slot >= 0) {
+            this.place(boulders, slot, x, ground, z, cellRandom(cx, row, 5), cellRandom(cx, row, 4) * TAU, cellRandom(cx, row, 6), boulderTint)
+            this.dirty = true
+          }
+        }
       }
     }
 
@@ -285,13 +323,6 @@ export class InstancedNature {
     pool.mesh.setMatrixAt(slot, this.matrix)
     tint(this.tint, tintRoll)
     pool.mesh.setColorAt(slot, this.tint)
-  }
-
-  private releaseRow(row: number): void {
-    const ring = ((row % this.rings) + this.rings) % this.rings
-    if (this.rowIndex[ring] !== row) return
-    this.releaseRing(ring)
-    this.rowIndex[ring] = -1
   }
 
   private releaseRing(ring: number): void {
@@ -397,11 +428,13 @@ function cellRandom(cx: number, cz: number, salt: number): number {
 }
 
 function pineTint(color: Color, roll: number): void {
-  color.setRGB(0.72 + roll * 0.28, 0.86 + roll * 0.22, 0.7 + roll * 0.24)
+  // A multiplier over the geometry's own greens: the canopy stays deep forest
+  // green, with just enough spread that a grove is not one flat cutout.
+  color.setRGB(0.56 + roll * 0.2, 0.64 + roll * 0.22, 0.56 + roll * 0.18)
 }
 
 function broadleafTint(color: Color, roll: number): void {
-  color.setRGB(0.86 + roll * 0.3, 0.9 + roll * 0.2, 0.62 + roll * 0.2)
+  color.setRGB(0.62 + roll * 0.22, 0.68 + roll * 0.2, 0.5 + roll * 0.18)
 }
 
 function boulderTint(color: Color, roll: number): void {
@@ -490,18 +523,8 @@ function createBroadleafGeometry(): BufferGeometry {
     { geometry: trunk, color: 0x5a4430, matrix: new Matrix4().makeTranslation(0, 1.8, 0) },
     {
       geometry: lobes,
-      color: 0x3f6b2f,
-      matrix: new Matrix4().compose(new Vector3(0, 5.2, 0), new Quaternion(), new Vector3(2.6, 2.1, 2.4))
-    },
-    {
-      geometry: lobes,
-      color: 0x466f33,
-      matrix: new Matrix4().compose(new Vector3(1.4, 4.2, 0.6), new Quaternion(), new Vector3(1.8, 1.5, 1.7))
-    },
-    {
-      geometry: lobes,
-      color: 0x365c29,
-      matrix: new Matrix4().compose(new Vector3(-1.3, 4.5, -0.7), new Quaternion(), new Vector3(1.9, 1.6, 1.8))
+      color: 0x3a6830,
+      matrix: new Matrix4().compose(new Vector3(0, 5.2, 0), new Quaternion(), new Vector3(2.9, 2.3, 2.6))
     }
   ])
   trunk.dispose()

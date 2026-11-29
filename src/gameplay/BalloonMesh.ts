@@ -3,8 +3,8 @@ import {
   BufferAttribute,
   BufferGeometry,
   Color,
-  ConeGeometry,
   CylinderGeometry,
+  DoubleSide,
   Group,
   LatheGeometry,
   Mesh,
@@ -13,14 +13,13 @@ import {
   PointLight,
   Points,
   ShaderMaterial,
-  SphereGeometry,
   Vector2
 } from 'three'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 
 /**
  * Compact hot-air balloon: envelope, cream gores, basket, ropes, burner flame
- * and the warm interior glow that reads the burner state.
+ * and the warm mouth rim that reads the burner state.
  */
 const ENVELOPE = [
   [0, 10.4],
@@ -66,20 +65,46 @@ const NECK = -4.6
 const BASKET_TOP = -5.0
 const BASKET_BOTTOM = -6.6
 
+// Geometry is authored at 2.1 m and stretched by the throttle curve in
+// update(), so the lit outer plume tops out at 3.36 m over the basket rim.
+const FLAME_HEIGHT = 2.1
+const FLAME_RADIUS = 0.55
+const CORE_HEIGHT = FLAME_HEIGHT * 0.55
+const CORE_RADIUS = 0.3
+const FLAME_BASE = BASKET_TOP + 0.15
+
 interface FlameLayer {
   mesh: Mesh
   /** Flicker phase offset so the layers never pulse in lockstep. */
   phase: number
 }
 
-/** One open-ended cone anchored at its base so scaling stretches upward. */
-function makeFlameLayer(base: string, radius: number, height: number, opacity: number, phase: number): FlameLayer {
-  const geometry = new ConeGeometry(radius, height, 12, 1, true)
-  geometry.translate(0, height / 2, 0)
+/**
+ * Smooth teardrop: widest at 25% of the height, narrowing to a point at the
+ * tip. LatheGeometry spins it about Y, so x is radius and y is height.
+ */
+function teardrop(height: number, radius: number): Vector2[] {
+  const samples = 24
+  const profile: Vector2[] = []
+  for (let index = 0; index <= samples; index += 1) {
+    const t = index / samples
+    profile.push(new Vector2(radius * Math.pow(Math.sin(Math.PI * Math.sqrt(t)), 1.25), height * t))
+  }
+  return profile
+}
+
+/** One additive shell, base-anchored at y=0 so scaling stretches it upward. */
+function makeFlameLayer(
+  color: string,
+  height: number,
+  radius: number,
+  opacity: number,
+  phase: number
+): FlameLayer {
   const mesh = new Mesh(
-    geometry,
+    new LatheGeometry(teardrop(height, radius), 18),
     new MeshBasicMaterial({
-      color: new Color(base),
+      color: new Color(color),
       transparent: true,
       opacity,
       blending: AdditiveBlending,
@@ -103,19 +128,20 @@ export class BalloonMesh {
 
   private readonly flame = new Group()
   private readonly flameLayers: FlameLayer[] = [
-    makeFlameLayer('#ff9a3c', 0.62, 3.1, 0.55, 0),
-    makeFlameLayer('#ffc27a', 0.42, 2.3, 0.7, 1.7),
-    makeFlameLayer('#fff2c2', 0.25, 1.5, 0.95, 3.4)
+    makeFlameLayer('#f97316', FLAME_HEIGHT, FLAME_RADIUS, 0.55, 0),
+    makeFlameLayer('#fef08a', CORE_HEIGHT, CORE_RADIUS, 0.85, 1.7)
   ]
   private readonly light = new PointLight('#ffb066', 0, 60, 2)
-  private readonly glow = new Mesh(
-    new SphereGeometry(4.4, 20, 14),
+  /** Warm inner band inside the mouth, just under the neck radius. */
+  private readonly rim = new Mesh(
+    new CylinderGeometry(1.3, 1.2, 1.4, 20, 1, true),
     new MeshBasicMaterial({
-      color: new Color('#ffb066'),
+      color: new Color('#ff9a4a'),
       transparent: true,
       opacity: 0,
       blending: AdditiveBlending,
-      depthWrite: false
+      depthWrite: false,
+      side: DoubleSide
     })
   )
 
@@ -207,12 +233,14 @@ export class BalloonMesh {
     this.group.add(basket)
 
     for (const layer of this.flameLayers) {
-      layer.mesh.position.y = BASKET_TOP + 0.15
+      layer.mesh.position.y = FLAME_BASE
       this.flame.add(layer.mesh)
     }
-    this.flame.add(this.light, this.glow)
+    // Bottom of the rim at NECK - 0.15, so the lower band shows past the
+    // mouth flare while the top stays tucked inside the envelope.
+    this.rim.position.y = NECK - 0.15 + 0.7
+    this.flame.add(this.light, this.rim)
     this.light.position.y = BASKET_TOP + 1.4
-    this.glow.position.y = NECK + 1.2
     this.group.add(this.flame)
 
     this.flame.visible = false
@@ -229,33 +257,27 @@ export class BalloonMesh {
     const throttle = Math.min(1, Math.max(0, burner))
     this.flame.visible = throttle > 0.02
 
-    // Layered cones: base-anchored so the throttle stretches them upward, with
-    // two incommensurate sines per layer for a non-repeating flutter.
-    const size = 0.2 + throttle * 1.35
+    // Two base-anchored teardrop shells share one throttle stretch; two
+    // incommensurate sines per shell keep the flutter from repeating. Venting
+    // adds a small buffet to the plume without changing its lit height.
+    const heightScale = 0.45 + 1.15 * throttle
+    const buffet = 1 + Math.min(1, Math.max(0, vent)) * 0.7
     for (const layer of this.flameLayers) {
-      const wobble = Math.sin(time * 41 + layer.phase)
-      const flutter = Math.sin(time * 67.3 + layer.phase * 1.7)
-      const flicker = 1 + wobble * 0.1 + flutter * 0.06
-      layer.mesh.scale.set(size * (1 + wobble * 0.05), size * flicker, size * (1 + flutter * 0.05))
-      layer.mesh.position.x = Math.sin(time * 23 + layer.phase) * 0.07 * throttle
-      layer.mesh.position.z = Math.cos(time * 29 + layer.phase) * 0.07 * throttle
-      layer.mesh.rotation.z = Math.sin(time * 31 + layer.phase) * 0.07
+      const wobble = Math.sin(time * 37 + layer.phase)
+      const flutter = Math.sin(time * 61.7 + layer.phase * 1.7)
+      const flicker = 1 + wobble * 0.08 + flutter * 0.05
+      const width = 1 + wobble * 0.05 + flutter * 0.03
+      layer.mesh.scale.set(width, heightScale * flicker, width)
+      layer.mesh.position.x = Math.sin(time * 23 + layer.phase) * 0.07 * throttle * buffet
+      layer.mesh.position.z = Math.cos(time * 29 + layer.phase) * 0.07 * throttle * buffet
     }
 
     const flicker = 0.85 + Math.sin(time * 37) * 0.08 + Math.sin(time * 61.7) * 0.05
     this.light.intensity = throttle * 140 * flicker
     this.light.distance = 70
 
-    const glowMaterial = this.glow.material as MeshBasicMaterial
-    glowMaterial.opacity = throttle * 0.42 * flicker
+    ;(this.rim.material as MeshBasicMaterial).opacity = 0.12 + 0.4 * throttle
     this.envelopeMaterial.emissiveIntensity = 0.55 + throttle * 0.9
-
-    if (vent > 0.02) {
-      const puff = 1.2 + vent * 2.2
-      this.glow.scale.set(puff, puff, puff)
-    } else {
-      this.glow.scale.set(1, 1, 1)
-    }
 
     this.stepSmoke(dt, speed, time)
   }

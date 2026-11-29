@@ -21,7 +21,7 @@ import { CURVATURE, SEA_LEVEL } from './TerrainField'
  */
 
 const SPAN = 40000
-const SEGMENTS = 64
+const SEGMENTS = 16
 const STEP = SPAN / SEGMENTS
 
 const VERTEX = /* glsl */ `

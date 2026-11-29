@@ -15,7 +15,11 @@ import {
 /**
  * Thermal updraft columns rising out of the water and valleys.
  *
- * Every ribbon is merged into a single geometry and every mote into a single
+ * Each column is drawn as four open vertical ribbons, evenly spaced in yaw
+ * around its axis, instead of a closed tube; the panels turn slowly so they
+ * never sit edge-on for long, and their alpha dies at the strip edges, at both
+ * ends of the column and wherever a panel faces the camera head-on. Every
+ * ribbon is merged into a single geometry and every mote into a single
  * `Points`, so the whole field costs two draw calls. Column origins and heights
  * live in small per-column records; the vertex buffers are rewritten in place
  * each frame (a few thousand floats) and nothing is allocated after the
@@ -44,7 +48,8 @@ const FADE_OUT_END = 690
 const VALLEY_BAND = 40
 
 const RINGS = 6
-const SEGMENTS = { high: 14, medium: 10 } as const
+/** Vertical ribbon panels per column, evenly spaced in yaw. */
+const STRIPS = 4
 const MOTES_PER_COLUMN = 40
 const SPAWN_ATTEMPTS = 6
 
@@ -54,21 +59,29 @@ const LAYOUT: Record<'high' | 'medium', { columns: number }> = {
 }
 
 const BAND_VERTEX = /* glsl */ `
+  attribute float aSide;
   attribute float aT;
-  attribute float aAngle;
+  attribute float aYaw;
   attribute float aSeed;
   attribute float aFade;
+  varying float vSide;
   varying float vT;
-  varying float vAngle;
   varying float vSeed;
   varying float vFade;
+  varying vec3 vWorld;
+  varying vec3 vNormal;
 
   void main() {
+    vSide = aSide;
     vT = aT;
-    vAngle = aAngle;
     vSeed = aSeed;
     vFade = aFade;
-    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    vec4 world = modelMatrix * vec4(position, 1.0);
+    vWorld = world.xyz;
+    // Each strip is a flat vertical panel, so its world normal is fully
+    // described by the yaw the CPU wrote for this frame.
+    vNormal = normalize(mat3(modelMatrix) * vec3(cos(aYaw), 0.0, sin(aYaw)));
+    gl_Position = projectionMatrix * viewMatrix * world;
   }
 `
 
@@ -76,23 +89,36 @@ const BAND_FRAGMENT = /* glsl */ `
   uniform float uTime;
   uniform float uIntensity;
   uniform vec3 uColor;
+  varying float vSide;
   varying float vT;
-  varying float vAngle;
   varying float vSeed;
   varying float vFade;
+  varying vec3 vWorld;
+  varying vec3 vNormal;
 
   void main() {
     if (vFade < 0.01) discard;
     float seed = vSeed * 6.2831853;
-    // Rising bands: two sine trains at different speeds read as a shimmering
-    // column rather than a hard cylinder.
-    float band = sin(vT * 21.0 - uTime * (1.8 + vSeed * 1.4) + vAngle * 2.4 + seed);
-    float cross = sin(vAngle * 3.0 + vT * 8.0 + uTime * 0.7 - seed);
-    float shimmer = clamp(0.5 + band * 0.32 + cross * 0.18, 0.0, 1.0);
-    float mask = smoothstep(0.02, 0.16, vT) * (1.0 - smoothstep(0.6, 0.98, vT));
-    float alpha = (0.06 + shimmer * 0.06) * mask * uIntensity * vFade;
-    if (alpha < 0.003) discard;
-    gl_FragColor = vec4(uColor * (0.72 + shimmer * 0.5), alpha);
+    // Rising bands: two sine trains at different speeds read as shimmering
+    // updraft rather than a solid wall.
+    float band = sin(vT * 17.0 - uTime * (1.5 + vSeed * 1.3) + vSide * 1.9 + seed);
+    float cross = sin(vT * 6.0 + uTime * (0.6 + vSeed * 0.7) - vSide * 2.4 - seed * 1.3);
+    float shimmer = clamp(0.5 + band * 0.3 + cross * 0.2, 0.0, 1.0);
+
+    // Open ribbon: dead at both strip edges, dead at both ends of the column.
+    float edge = 1.0 - smoothstep(0.35, 1.0, abs(vSide));
+    float ends = smoothstep(0.0, 0.16, vT) * (1.0 - smoothstep(0.78, 1.0, vT));
+
+    // Fresnel against the strip normal: face-on panels dissolve, only the
+    // grazing panels glow, so no cylinder wall ever reads as a hard surface.
+    vec3 normal = normalize(vNormal);
+    vec3 view = normalize(cameraPosition - vWorld);
+    float fresnel = pow(1.0 - abs(dot(normal, view)), 2.0);
+
+    float base = mix(0.03, 0.09, shimmer);
+    float alpha = base * edge * ends * fresnel * uIntensity * vFade;
+    if (alpha < 0.0015) discard;
+    gl_FragColor = vec4(uColor * (0.75 + shimmer * 0.5), alpha);
   }
 `
 
@@ -106,8 +132,8 @@ const MOTE_VERTEX = /* glsl */ `
     vec4 mv = modelViewMatrix * vec4(position, 1.0);
     gl_Position = projectionMatrix * mv;
     float dist = max(30.0, -mv.z);
-    gl_PointSize = clamp((1.3 + aSeed * 2.4) * (210.0 / dist), 1.0, 5.0);
-    vAlpha = aFade * (0.55 + 0.45 * sin(uTime * (1.1 + aSeed * 1.9) + aSeed * 47.0));
+    gl_PointSize = clamp((1.8 + aSeed * 3.2) * (230.0 / dist), 1.5, 6.5);
+    vAlpha = aFade * (0.6 + 0.4 * sin(uTime * (1.1 + aSeed * 1.9) + aSeed * 47.0));
   }
 `
 
@@ -121,7 +147,7 @@ const MOTE_FRAGMENT = /* glsl */ `
     float radius = dot(offset, offset) * 4.0;
     if (radius > 1.0) discard;
     float falloff = 1.0 - radius;
-    gl_FragColor = vec4(uColor, falloff * falloff * vAlpha * uIntensity * 0.5);
+    gl_FragColor = vec4(uColor, falloff * falloff * vAlpha * uIntensity * 0.7);
   }
 `
 
@@ -148,7 +174,6 @@ function smoothstep(edge0: number, edge1: number, value: number): number {
 export class Thermals {
   readonly group = new Group()
 
-  private readonly segments: number
   private readonly columns: ThermalColumn[] = []
 
   private readonly bandGeometry: BufferGeometry
@@ -156,8 +181,10 @@ export class Thermals {
   private readonly bandMesh: Mesh
   private readonly bandPositions: Float32Array
   private readonly bandFade: Float32Array
+  private readonly bandYaw: Float32Array
   private readonly bandPositionAttribute: BufferAttribute
   private readonly bandFadeAttribute: BufferAttribute
+  private readonly bandYawAttribute: BufferAttribute
 
   private readonly moteGeometry: BufferGeometry
   private readonly moteMaterial: ShaderMaterial
@@ -174,7 +201,6 @@ export class Thermals {
 
   constructor(tier: 'high' | 'medium') {
     const layout = LAYOUT[tier]
-    this.segments = SEGMENTS[tier]
 
     for (let index = 0; index < layout.columns; index += 1) {
       this.columns.push({
@@ -191,33 +217,37 @@ export class Thermals {
     }
 
     // --- ribbons ----------------------------------------------------------
-    const segments = this.segments
     const rings = RINGS + 1
-    const vertices = layout.columns * segments * rings
+    /** Two vertices (left/right edge) per ring, per strip. */
+    const vertices = layout.columns * STRIPS * rings * 2
     this.bandPositions = new Float32Array(vertices * 3)
     this.bandFade = new Float32Array(vertices)
+    this.bandYaw = new Float32Array(vertices)
+    const bandSide = new Float32Array(vertices)
     const bandT = new Float32Array(vertices)
-    const bandAngle = new Float32Array(vertices)
     const bandSeed = new Float32Array(vertices)
     const indices: number[] = []
+    const stripStride = rings * 2
 
     for (let column = 0; column < layout.columns; column += 1) {
       const seed = this.columns[column].seed
-      const base = column * segments * rings
-      for (let ring = 0; ring < rings; ring += 1) {
-        for (let segment = 0; segment < segments; segment += 1) {
-          const vertex = base + ring * segments + segment
+      const columnBase = column * STRIPS * stripStride
+      for (let strip = 0; strip < STRIPS; strip += 1) {
+        const stripBase = columnBase + strip * stripStride
+        for (let ring = 0; ring < rings; ring += 1) {
+          const vertex = stripBase + ring * 2
+          bandSide[vertex] = -1
+          bandSide[vertex + 1] = 1
           bandT[vertex] = ring / RINGS
-          bandAngle[vertex] = (segment / segments) * TAU
+          bandT[vertex + 1] = ring / RINGS
           bandSeed[vertex] = seed
+          bandSeed[vertex + 1] = seed
         }
-      }
-      for (let ring = 0; ring < RINGS; ring += 1) {
-        for (let segment = 0; segment < segments; segment += 1) {
-          const a = base + ring * segments + segment
-          const b = base + ring * segments + ((segment + 1) % segments)
-          const c = a + segments
-          const d = b + segments
+        for (let ring = 0; ring < RINGS; ring += 1) {
+          const a = stripBase + ring * 2
+          const b = a + 1
+          const c = a + 2
+          const d = a + 3
           indices.push(a, c, b, b, c, d)
         }
       }
@@ -228,9 +258,12 @@ export class Thermals {
     this.bandPositionAttribute.setUsage(DynamicDrawUsage)
     this.bandFadeAttribute = new BufferAttribute(this.bandFade, 1)
     this.bandFadeAttribute.setUsage(DynamicDrawUsage)
+    this.bandYawAttribute = new BufferAttribute(this.bandYaw, 1)
+    this.bandYawAttribute.setUsage(DynamicDrawUsage)
     this.bandGeometry.setAttribute('position', this.bandPositionAttribute)
+    this.bandGeometry.setAttribute('aSide', new BufferAttribute(bandSide, 1))
     this.bandGeometry.setAttribute('aT', new BufferAttribute(bandT, 1))
-    this.bandGeometry.setAttribute('aAngle', new BufferAttribute(bandAngle, 1))
+    this.bandGeometry.setAttribute('aYaw', this.bandYawAttribute)
     this.bandGeometry.setAttribute('aSeed', new BufferAttribute(bandSeed, 1))
     this.bandGeometry.setAttribute('aFade', this.bandFadeAttribute)
     this.bandGeometry.setIndex(indices)
@@ -401,9 +434,10 @@ export class Thermals {
   private writeBands(elapsed: number): void {
     const positions = this.bandPositions
     const fade = this.bandFade
-    const segments = this.segments
+    const yaws = this.bandYaw
     const rings = RINGS + 1
-    const stride = segments * rings
+    const stripStride = rings * 2
+    const stride = STRIPS * stripStride
 
     for (let index = 0; index < this.columns.length; index += 1) {
       const column = this.columns[index]
@@ -414,28 +448,52 @@ export class Thermals {
       }
 
       const phase = column.seed * TAU
-      const swirl = elapsed * 0.02 + phase
-      for (let ring = 0; ring < rings; ring += 1) {
-        const t = ring / RINGS
-        const radius = column.radius * (0.55 + 0.5 * t)
-        const y = column.ground + column.height * t
-        // The whole column leans and sways more towards the top.
-        const swayX = Math.sin(elapsed * 0.45 + phase + t * 4) * (1.5 + 5 * t)
-        const swayZ = Math.cos(elapsed * 0.37 + phase * 0.6 + t * 3) * (1 + 3.5 * t)
-        for (let segment = 0; segment < segments; segment += 1) {
-          const vertex = base + ring * segments + segment
-          const angle = swirl + (segment / segments) * TAU
-          const offset = vertex * 3
-          positions[offset] = column.x + Math.cos(angle) * radius + swayX
+      // Panels turn slowly around the axis, nudged by the same slow sway so a
+      // strip never stays edge-on (invisible) for long.
+      const spin = phase + elapsed * 0.2 + Math.sin(elapsed * 0.3 + phase) * 0.4
+      for (let strip = 0; strip < STRIPS; strip += 1) {
+        const stripBase = base + strip * stripStride
+        const stripYaw = spin + (strip / STRIPS) * TAU
+        for (let ring = 0; ring < rings; ring += 1) {
+          const t = ring / RINGS
+          // The upper rings twist further, so the column reads as a turning
+          // updraft rather than four fixed cards.
+          const yaw = stripYaw + Math.sin(elapsed * 0.19 + phase + t * 2.2) * (0.18 + 0.3 * t)
+          const nx = Math.cos(yaw)
+          const nz = Math.sin(yaw)
+          const radius = column.radius * (0.55 + 0.5 * t)
+          // The whole column leans and sways more towards the top.
+          const swayX = Math.sin(elapsed * 0.45 + phase + t * 4) * (1.5 + 5 * t)
+          const swayZ = Math.cos(elapsed * 0.37 + phase * 0.6 + t * 3) * (1 + 3.5 * t)
+          // Flat panel hugging the column wall: centre on the normal, width
+          // along the tangent, a little narrower than the wall so the four
+          // ribbons stay visibly open.
+          const spine = radius * 0.78
+          const half = radius * 0.72
+          const cx = column.x + swayX + nx * spine
+          const cz = column.z + swayZ + nz * spine
+          const y = column.ground + column.height * t
+
+          let offset = (stripBase + ring * 2) * 3
+          positions[offset] = cx + nz * half
           positions[offset + 1] = y
-          positions[offset + 2] = column.z + Math.sin(angle) * radius + swayZ
-          fade[vertex] = column.fade
+          positions[offset + 2] = cz - nx * half
+          yaws[stripBase + ring * 2] = yaw
+          fade[stripBase + ring * 2] = column.fade
+
+          offset += 3
+          positions[offset] = cx - nz * half
+          positions[offset + 1] = y
+          positions[offset + 2] = cz + nx * half
+          yaws[stripBase + ring * 2 + 1] = yaw
+          fade[stripBase + ring * 2 + 1] = column.fade
         }
       }
     }
 
     this.bandPositionAttribute.needsUpdate = true
     this.bandFadeAttribute.needsUpdate = true
+    this.bandYawAttribute.needsUpdate = true
   }
 
   /** Rewrites all mote positions; no allocations. */
@@ -451,14 +509,18 @@ export class Thermals {
         continue
       }
 
+      const phase = column.seed * TAU
       for (let index = base; index < base + MOTES_PER_COLUMN; index += 1) {
         const t = (this.moteBase[index] + elapsed * this.moteSpeed[index]) % 1
-        const angle = this.moteAngle[index] + elapsed * 0.35 + t * 2.5 + column.seed * TAU
-        const radius = column.radius * (0.15 + 0.7 * this.moteRadius[index]) * (1 - 0.3 * t)
+        // Rising motes spiral gently inward while following the column sway.
+        const angle = this.moteAngle[index] + elapsed * 0.4 + t * 3.4 + phase
+        const radius = column.radius * (0.16 + 0.7 * this.moteRadius[index]) * (1 - 0.45 * t)
+        const swayX = Math.sin(elapsed * 0.45 + phase + t * 4) * (1.5 + 5 * t)
+        const swayZ = Math.cos(elapsed * 0.37 + phase * 0.6 + t * 3) * (1 + 3.5 * t)
         const offset = index * 3
-        positions[offset] = column.x + Math.cos(angle) * radius
+        positions[offset] = column.x + swayX + Math.cos(angle) * radius
         positions[offset + 1] = column.ground + t * column.height
-        positions[offset + 2] = column.z + Math.sin(angle) * radius
+        positions[offset + 2] = column.z + swayZ + Math.sin(angle) * radius
         fade[index] = column.fade
       }
     }

@@ -26,7 +26,7 @@ import { PauseModal } from './ui/PauseModal'
 import { PrewarmLoader } from './ui/PrewarmLoader'
 import { createCloudTexture, createRippleTexture } from './world/NoiseTexture'
 import { PrecipitationSystem } from './weather/PrecipitationSystem'
-import { WeatherStateMachine } from './weather/WeatherStateMachine'
+import { WeatherStateMachine, biomeSky } from './weather/WeatherStateMachine'
 import { readUnlocked, speedFor, unlockBiome, weatherAt } from './world/BiomeProgression'
 import { blendedBiomeAt } from './world/BiomeBlend'
 import { Birds } from './world/Birds'
@@ -58,6 +58,7 @@ async function boot(): Promise<void> {
   renderer.setClearColor(new Color('#cfe6f7'))
   app.appendChild(renderer.domElement)
   renderer.domElement.style.touchAction = 'none'
+  lockTouchSelection(app, renderer.domElement)
 
   const tier = detectTier()
 
@@ -216,6 +217,7 @@ async function boot(): Promise<void> {
   let savedBest = best
   const look = new Vector3()
   const cameraTarget = new Vector3(0, 0, 0)
+  const strikeOrigin = new Vector3()
   const terrainAtmosphere = {
     sunDirection: SUN_DIRECTION,
     sunColor: new Color('#fff1dd'),
@@ -228,6 +230,20 @@ async function boot(): Promise<void> {
 
   const simulate = (dt: number): void => {
     elapsed += dt
+
+    // One 150 s day. Golden hour is a real low sun (16 deg elevation, azimuth
+    // 310) rather than a yellow filter: every consumer reads this one vector,
+    // so the clouds, water, terrain and lightning all agree where the light is.
+    const day = (elapsed % 150) / 150
+    const golden = MathUtils.smoothstep(day, 0.55, 0.72) * (1 - MathUtils.smoothstep(day, 0.88, 1))
+    const elevation = MathUtils.degToRad(70 - 54 * golden)
+    const azimuth = MathUtils.degToRad(180 + 130 * golden)
+    SUN_DIRECTION.set(
+      Math.sin(azimuth) * Math.cos(elevation),
+      Math.sin(elevation),
+      Math.cos(azimuth) * Math.cos(elevation)
+    )
+    sun.position.copy(SUN_DIRECTION).multiplyScalar(4000)
 
     // Weather and biome bookkeeping: climate changes arrive over a 600 m band,
     // and the terrain shader cross-fades the palettes with them.
@@ -254,7 +270,7 @@ async function boot(): Promise<void> {
       weatherState.id = nextWeather
       weather.setState(nextWeather)
     }
-    weather.update(dt, currentBiome.fog)
+    weather.update(dt, currentBiome.fog, golden, biomeSky(currentBiome.id))
 
     const thermalIntensity = MathUtils.clamp(1 - weather.params.rain * 1.4 - weather.params.snow * 0.8, 0, 1)
     thermals.update(dt, elapsed, camera, worldZ, sampleHeight, SEA_LEVEL, thermalIntensity)
@@ -282,6 +298,12 @@ async function boot(): Promise<void> {
     if (turbulence > 0.02) {
       camera.position.x += Math.sin(elapsed * 21) * turbulence * 0.6
       camera.position.y += Math.cos(elapsed * 27) * turbulence * 0.5
+    }
+    // A strike shakes the rig for a couple of frames; one-frame lag is fine.
+    const shake = precipitation.shakeLevel
+    if (shake > 0.01) {
+      camera.position.x += Math.sin(elapsed * 91) * shake * 0.5
+      camera.position.y += Math.sin(elapsed * 137 + 1.7) * shake * 0.35
     }
     const targetFov = 60 + Math.min(10, (controller.state.speed - 34) * 0.11)
     smoothedFov = MathUtils.damp(smoothedFov, targetFov, 1.6, dt)
@@ -321,6 +343,9 @@ async function boot(): Promise<void> {
     nature.update(dt, camera, currentBiome.id)
     birds.update(dt, elapsed, camera, worldZ)
     pool.group.position.z = worldZ
+    // Bolts leave the cloud that is actually in front of the player.
+    if (pool.stormBase(camera, strikeOrigin)) precipitation.setStrikeOrigin(strikeOrigin)
+    else precipitation.setStrikeOrigin(null)
     precipitation.update(dt, elapsed, weather.params, camera, renderer.getPixelRatio(), controller.state.speed)
     audio.update(controller.state.speed, controller.state.burner, controller.state.altitude)
     pool.update(camera, elapsed, dt, flashPulse, weather.params.fogColor, weather.params.skyDarkness)
@@ -378,6 +403,12 @@ async function boot(): Promise<void> {
     skimTrail,
     perfBadge,
     setPerfVisible,
+    /** QA: fire a bolt now, from the tallest tower ahead. */
+    strike: () => precipitation.strikeNow(),
+    /** QA: jump the 150 s day clock, 0 = noon, 0.65 = golden hour. */
+    setDay: (fraction: number) => {
+      elapsed = fraction * 150
+    },
     /** Exponential average of the per-frame simulation cost, milliseconds. */
     get cpuMs() {
       return cpuMs
@@ -406,6 +437,28 @@ async function boot(): Promise<void> {
     cpuMs += (simulatedAt - before - cpuMs) * 0.1
     renderMs += (drawnAt - simulatedAt - renderMs) * 0.1
   })
+}
+
+/**
+ * iOS Safari raises the text-selection magnifying loupe on a long press unless
+ * `touchstart` is cancelled. `user-select: none` alone does not do it, and the
+ * listener has to be non-passive. Buttons and modal controls are left alone so
+ * the HUD keeps working.
+ */
+function lockTouchSelection(container: HTMLElement, canvas: HTMLCanvasElement): void {
+  const interactive = 'button, [role="button"], input, a, label, select, textarea'
+  const guard = (event: TouchEvent): void => {
+    const target = event.target as Element | null
+    if (target !== null && target.closest(interactive) !== null) return
+    event.preventDefault()
+  }
+  for (const node of [container, canvas]) {
+    node.addEventListener('touchstart', guard, { passive: false })
+    node.addEventListener('touchmove', guard, { passive: false })
+    node.addEventListener('contextmenu', event => event.preventDefault())
+    node.addEventListener('selectstart', event => event.preventDefault())
+  }
+  document.addEventListener('gesturestart', event => event.preventDefault())
 }
 
 function detectTier(): GraphicsTier {

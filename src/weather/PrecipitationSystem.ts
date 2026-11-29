@@ -5,6 +5,7 @@ import {
   DoubleSide,
   BufferGeometry,
   Color,
+  DynamicDrawUsage,
   Group,
   Mesh,
   MeshBasicMaterial,
@@ -40,6 +41,50 @@ const TELEGRAPH = 1.5
 const STRIKE_AHEAD = 420
 const TELEGRAPH_INTENSITY = 260
 
+/** Bolt pool size, ribbon resolution and lifetimes. */
+const BOLT_COUNT = 3
+const BOLT_MAIN = 16
+const BOLT_BRANCH = 5
+const BOLT_POINTS = BOLT_MAIN + BOLT_BRANCH * 2
+const BOLT_VERTICES = BOLT_POINTS * 2
+const BOLT_LIFE = 0.22
+/** Cloud base above the target when no strike origin has been supplied. */
+const BOLT_RISE = 520
+const BOLT_GLOW_SCALE = 2.6
+const BOLT_GLOW_OPACITY = 0.35
+/** How long the white flash boost takes to fall from 1 to 0. */
+const FLASH_DECAY = 0.2
+/** Where the two branches leave the main channel, as a fraction down. */
+const BRANCH_SPLITS: readonly number[] = [0.3, 0.55]
+
+/**
+ * Bolt opacity over its 220 ms life: two hard flashes with a dim gap. Each row
+ * is [start age, end age, opacity].
+ */
+const BOLT_FLICKER: readonly (readonly [number, number, number])[] = [
+  [0, 0.055, 1],
+  [0.055, 0.1, 0.12],
+  [0.1, 0.185, 0.9],
+  [0.185, 0.22, 0]
+]
+
+function boltFlicker(age: number): number {
+  for (const [start, end, level] of BOLT_FLICKER) {
+    if (age >= start && age < end) return level
+  }
+  return 0
+}
+
+interface BoltSlot {
+  readonly group: Group
+  readonly corePositions: BufferAttribute
+  readonly glowPositions: BufferAttribute
+  readonly coreMaterial: MeshBasicMaterial
+  readonly glowMaterial: MeshBasicMaterial
+  age: number
+  active: boolean
+}
+
 /**
  * Zero-CPU-loop precipitation: every drop is placed and animated in the vertex
  * shader, and the only per-frame work is writing a handful of uniforms.
@@ -51,17 +96,17 @@ export class PrecipitationSystem {
   private readonly snow: Points
   private readonly dust: Points
   private readonly rainbow: Mesh
-  private readonly bolt: Mesh
-  private readonly boltGeometry = new BufferGeometry()
+  private readonly bolts: BoltSlot[] = []
+  private boltCursor = 0
+  /** Cloud base for the next bolt; only used when hasStrikeOrigin is set. */
+  private readonly strikeOrigin = new Vector3()
+  private hasStrikeOrigin = false
 
   private readonly flashLight: PointLight
   private readonly telegraphLight: PointLight
-  private flash = 0
-  private boltTimer = 0
   private rainbowFade = 0
   /** Seconds left on the current warning glow; 0 when no strike is brewing. */
   private telegraph = 0
-  private telegraphArmed = false
   private readonly telegraphTarget = new Vector3()
   private readonly cameraRight = new Vector3()
   private readonly cameraMatrix = new Matrix4()
@@ -69,6 +114,11 @@ export class PrecipitationSystem {
   private readonly cameraPos = new Vector3()
   private readonly cameraForward = new Vector3()
   private readonly wind = new Vector3()
+  private readonly boltRight = new Vector3()
+  private readonly boltView = new Vector3()
+  private glowScale = 1
+  private readonly boltTop = new Vector3()
+  private readonly mainPoints = Array.from({ length: BOLT_MAIN }, () => new Vector3())
 
   constructor(tier: GraphicsTier, private readonly scene: Scene) {
     const counts = COUNTS[tier]
@@ -126,7 +176,10 @@ export class PrecipitationSystem {
         uColor: { value: new Color(0.72, 0.78, 0.9) }
       },
       transparent: true,
-      depthWrite: false
+      depthWrite: false,
+      // The billboard triangles wind clockwise as seen by the camera, so the
+      // default FrontSide culled every drop: the storm rendered bone dry.
+      side: DoubleSide
     })
     this.rain = new Mesh(rainGeometry, rainMaterial)
     this.rain.frustumCulled = false
@@ -202,25 +255,63 @@ export class PrecipitationSystem {
     this.dust = new Points(dustGeometry, dustMaterial)
     this.dust.frustumCulled = false
 
-    // --- lightning bolt ---------------------------------------------------
-    // Lightning bolt: a camera-facing ribbon with two short branches, built as
-    // indexed triangles so it has real width on every driver.
-    const boltVertices = new Float32Array(BOLT_POINTS * 2 * 3)
-    this.boltGeometry.setAttribute('position', new BufferAttribute(boltVertices, 3))
-    this.boltGeometry.setIndex(boltIndex())
-    this.bolt = new Mesh(
-      this.boltGeometry,
-      new MeshBasicMaterial({
-        color: new Color(0.9, 0.95, 1),
+    // --- lightning bolts --------------------------------------------------
+    // Preallocated pool of three bolts. Each bolt is a group of two indexed
+    // triangle strips written in world space -- a white core ribbon and a
+    // 2.6x wider cool-blue glow ribbon sharing the same topology -- so the
+    // bolt has real width on every driver. Only the position buffers are
+    // rewritten per strike; every buffer, mesh and material exists from the
+    // start and stays invisible while idle.
+    const boltIndex = buildBoltIndex()
+    for (let slot = 0; slot < BOLT_COUNT; slot += 1) {
+      const coreMaterial = new MeshBasicMaterial({
+        color: '#ffffff',
         transparent: true,
         opacity: 0,
         blending: AdditiveBlending,
         depthWrite: false,
         side: DoubleSide
       })
-    )
-    this.bolt.frustumCulled = false
-    this.bolt.visible = false
+      const glowMaterial = new MeshBasicMaterial({
+        color: '#bfdbfe',
+        transparent: true,
+        opacity: 0,
+        blending: AdditiveBlending,
+        depthWrite: false,
+        side: DoubleSide
+      })
+
+      const corePositions = new BufferAttribute(new Float32Array(BOLT_VERTICES * 3), 3)
+      corePositions.setUsage(DynamicDrawUsage)
+      const coreGeometry = new BufferGeometry()
+      coreGeometry.setAttribute('position', corePositions)
+      coreGeometry.setIndex(boltIndex)
+
+      const glowPositions = new BufferAttribute(new Float32Array(BOLT_VERTICES * 3), 3)
+      glowPositions.setUsage(DynamicDrawUsage)
+      const glowGeometry = new BufferGeometry()
+      glowGeometry.setAttribute('position', glowPositions)
+      glowGeometry.setIndex(boltIndex)
+
+      const core = new Mesh(coreGeometry, coreMaterial)
+      core.frustumCulled = false
+      const glow = new Mesh(glowGeometry, glowMaterial)
+      glow.frustumCulled = false
+
+      const group = new Group()
+      group.visible = false
+      group.add(core, glow)
+      this.group.add(group)
+      this.bolts.push({
+        group,
+        corePositions,
+        glowPositions,
+        coreMaterial,
+        glowMaterial,
+        age: 0,
+        active: false
+      })
+    }
 
     // --- rainbow ----------------------------------------------------------
     this.rainbow = new Mesh(
@@ -246,7 +337,7 @@ export class PrecipitationSystem {
     this.telegraphLight.position.set(0, 260, -80)
     this.group.add(this.telegraphLight)
 
-    this.group.add(this.rain, this.snow, this.dust, this.bolt, this.rainbow)
+    this.group.add(this.rain, this.snow, this.dust, this.rainbow)
     this.scene.add(this.group)
   }
 
@@ -289,7 +380,6 @@ export class PrecipitationSystem {
     // Lightning: random strikes ahead of the balloon. A 1.5 s cool glow
     // telegraphs every bolt at the spot it will land, so the flash is never a
     // surprise the player had no chance to read.
-    this.flash = Math.max(0, this.flash - dt * 3.2)
     // ~4x rarer than the first pass: a storm now flashes every few seconds
     // instead of strobing, and only once the storm is actually established.
     if (this.telegraph > 0) {
@@ -297,17 +387,32 @@ export class PrecipitationSystem {
       this.telegraphLight.position.copy(this.telegraphTarget)
       this.telegraphLight.intensity = (1 - this.telegraph / TELEGRAPH) * TELEGRAPH_INTENSITY
       if (this.telegraph === 0) {
-        this.strike()
+        this.fireBolt(this.telegraphTarget)
         this.telegraphLight.intensity = 0
       }
     } else if (weather.lightning > 0.45 && Math.random() < dt * weather.lightning * 0.22) {
       this.beginTelegraph()
     }
-    this.boltTimer = Math.max(0, this.boltTimer - dt)
-    this.bolt.visible = this.boltTimer > 0
-    const boltMaterial = this.bolt.material as MeshBasicMaterial
-    boltMaterial.opacity = Math.min(1, this.boltTimer * 12)
-    this.flashLight.intensity = this.flash * 900
+
+    // Advance every live bolt through the double-flash table. Idle bolts are
+    // hidden groups, so a quiet sky costs no bolt draw calls.
+    let flash = 0
+    for (const bolt of this.bolts) {
+      if (!bolt.active) continue
+      bolt.age += dt
+      if (bolt.age >= BOLT_LIFE) {
+        bolt.active = false
+        bolt.group.visible = false
+        bolt.coreMaterial.opacity = 0
+        bolt.glowMaterial.opacity = 0
+        continue
+      }
+      const level = boltFlicker(bolt.age)
+      bolt.coreMaterial.opacity = level
+      bolt.glowMaterial.opacity = level * BOLT_GLOW_OPACITY
+      flash = Math.max(flash, level)
+    }
+    this.flashLight.intensity = flash * 900
 
     // Rainbow: fades in after the rain stops.
     const wantRainbow = weather.rain < 0.08 && weather.skyDarkness < 0.55 && weather.wetLens > 0.02 ? 1 : 0
@@ -317,7 +422,16 @@ export class PrecipitationSystem {
   }
 
   get flashLevel(): number {
-    return this.flash
+    let age = Number.POSITIVE_INFINITY
+    for (const bolt of this.bolts) {
+      if (bolt.active) age = Math.min(age, bolt.age)
+    }
+    return age === Number.POSITIVE_INFINITY ? 0 : Math.max(0, 1 - age / FLASH_DECAY)
+  }
+
+  /** Camera micro-shake hook derived from the flash decay. */
+  get shakeLevel(): number {
+    return this.flashLevel * 0.6
   }
 
   /** 0..1 warning glow progress; 1 means the bolt lands on the next frame. */
@@ -328,6 +442,30 @@ export class PrecipitationSystem {
   /** World-space point the next (or last) bolt is aimed at. */
   get strikeTarget(): Vector3 {
     return this.telegraphTarget
+  }
+
+  /** Sets the cloud base the next bolt drops from; null restores the default. */
+  setStrikeOrigin(origin: Vector3 | null): void {
+    if (origin === null) {
+      this.hasStrikeOrigin = false
+      return
+    }
+    this.strikeOrigin.copy(origin)
+    this.hasStrikeOrigin = true
+  }
+
+  /** Fires a bolt immediately at the current telegraph target (QA hook). */
+  strikeNow(): void {
+    this.telegraph = 0
+    this.telegraphLight.intensity = 0
+    // A manual strike with no telegraph must still aim down the lane; firing
+    // at the stale target put the channel 90 m from the camera and the glow
+    // ribbon filled the screen.
+    if (this.telegraphTarget.lengthSq() < 1) {
+      this.cameraForward.setFromMatrixColumn(this.cameraMatrix, 2).normalize().negate()
+      this.telegraphTarget.copy(this.cameraPos).addScaledVector(this.cameraForward, STRIKE_AHEAD)
+    }
+    this.fireBolt(this.telegraphTarget)
   }
 
   dispose(): void {
@@ -349,62 +487,117 @@ export class PrecipitationSystem {
     this.telegraphTarget.addScaledVector(this.cameraRight, (Math.random() * 2 - 1) * 90)
     this.telegraphLight.position.copy(this.telegraphTarget)
     this.telegraphLight.intensity = 0
-    this.telegraphArmed = true
     this.telegraph = TELEGRAPH
   }
 
-  private strike(): void {
-    this.flash = 1
-    this.boltTimer = 0.22
-    const positions = this.boltGeometry.getAttribute('position') as BufferAttribute
+  /**
+   * Writes one bolt into the next pool slot: a 16-point main channel from the
+   * cloud base to the target plus two 5-point branches. Every strike gets a
+   * fresh random walk seeded once from Math.random(); only the position
+   * buffers are touched.
+   */
+  private fireBolt(target: Vector3): void {
+    const bolt = this.bolts[this.boltCursor]
+    this.boltCursor = (this.boltCursor + 1) % BOLT_COUNT
+    bolt.active = true
+    bolt.age = 0
+    bolt.group.visible = true
 
-    const right = new Vector3().setFromMatrixColumn(this.cameraMatrix, 0).normalize()
-    const anchor = this.telegraphArmed ? this.telegraphTarget.clone() : this.cameraPos.clone()
-    if (!this.telegraphArmed) {
-      // Fallback for a strike with no warning: aim down the real view axis.
-      this.cameraForward.setFromMatrixColumn(this.cameraMatrix, 2).normalize().negate()
-      anchor.addScaledVector(this.cameraForward, 460)
-      anchor.x += (Math.random() * 2 - 1) * 300
-      anchor.z += (Math.random() * 2 - 1) * 300
+    const top = this.boltTop
+    if (this.hasStrikeOrigin) top.copy(this.strikeOrigin)
+    else top.set(target.x, target.y + BOLT_RISE, target.z)
+
+    // View direction keeps every ribbon plane facing the camera.
+    const view = this.boltView.copy(target).sub(this.cameraPos).normalize()
+
+    let seed = (Math.random() * 4294967296) >>> 0
+    const random = (): number => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+      return seed / 4294967296
     }
-    this.telegraphArmed = false
-    const top = anchor.clone().add(new Vector3(0, 520, 0))
-    const jitter = Math.random() * Math.PI * 2
 
+    // Solid angle, not metres: a 16 m glow ribbon 90 m away covers half the
+    // screen, so the glow narrows as the channel gets close to the eye.
+    const eye = this.cameraPos.distanceTo(target)
+    this.glowScale = Math.min(1, Math.max(0.28, eye / 420))
+
+    const core = bolt.corePositions
+    const glow = bolt.glowPositions
+    const lateral = this.boltRight
     let vertex = 0
-    const writeRibbon = (from: Vector3, to: Vector3, startWidth: number, count: number, seed: number): void => {
-      for (let index = 0; index < count; index += 1) {
-        const t = index / (count - 1)
-        const point = from.clone().lerp(to, t)
-        const wobble = 1 - t
-        point.x += Math.sin(t * (9 + seed) + jitter + seed) * 30 * wobble
-        point.z += Math.cos(t * (7 + seed) + jitter * 1.7) * 24 * wobble
-        const width = startWidth * (1 - 0.75 * t)
-        positions.setXYZ(vertex, point.x + right.x * width, point.y + right.y * width, point.z + right.z * width)
-        positions.setXYZ(vertex + 1, point.x - right.x * width, point.y - right.y * width, point.z - right.z * width)
-        vertex += 2
+
+    // Ribbon plane = ribbon direction x view, so the strip always faces the
+    // camera; the camera right axis covers a degenerate cross product.
+    const setLateral = (dx: number, dy: number, dz: number): void => {
+      lateral.set(dy * view.z - dz * view.y, dz * view.x - dx * view.z, dx * view.y - dy * view.x)
+      if (lateral.lengthSq() < 1e-6) lateral.setFromMatrixColumn(this.cameraMatrix, 0)
+      lateral.normalize()
+    }
+
+    const writePoint = (x: number, y: number, z: number, width: number): void => {
+      const lx = lateral.x * width
+      const ly = lateral.y * width
+      const lz = lateral.z * width
+      core.setXYZ(vertex, x + lx, y + ly, z + lz)
+      core.setXYZ(vertex + 1, x - lx, y - ly, z - lz)
+      const gs = BOLT_GLOW_SCALE * this.glowScale
+      const gx = lx * gs
+      const gy = ly * gs
+      const gz = lz * gs
+      glow.setXYZ(vertex, x + gx, y + gy, z + gz)
+      glow.setXYZ(vertex + 1, x - gx, y - gy, z - gz)
+      vertex += 2
+    }
+
+    // Main channel: random lateral walk, faded out towards the ground so the
+    // last vertex lands exactly on the target.
+    setLateral(target.x - top.x, target.y - top.y, target.z - top.z)
+    let walkX = 0
+    let walkZ = 0
+    for (let index = 0; index < BOLT_MAIN; index += 1) {
+      const t = index / (BOLT_MAIN - 1)
+      if (index > 0) {
+        const angle = random() * Math.PI * 2
+        const magnitude = 8 + random() * 18
+        walkX += Math.cos(angle) * magnitude
+        walkZ += Math.sin(angle) * magnitude
+      }
+      const fade = 1 - t
+      const x = top.x + (target.x - top.x) * t + walkX * fade
+      const y = top.y + (target.y - top.y) * t
+      const z = top.z + (target.z - top.z) * t + walkZ * fade
+      this.mainPoints[index].set(x, y, z)
+      writePoint(x, y, z, 3.2 + (0.5 - 3.2) * t)
+    }
+
+    // Two branches, mostly sideways and downward.
+    for (const fraction of BRANCH_SPLITS) {
+      const start = this.mainPoints[Math.round(fraction * (BOLT_MAIN - 1))]
+      const angle = random() * Math.PI * 2
+      const directionX = Math.cos(angle)
+      const directionZ = Math.sin(angle)
+      const reach = 90 + random() * 90
+      const drop = 50 + random() * 80
+      setLateral(directionX * reach, -drop, directionZ * reach)
+      for (let index = 0; index < BOLT_BRANCH; index += 1) {
+        const t = index / (BOLT_BRANCH - 1)
+        const wave = Math.sin(Math.PI * t) * (random() * 2 - 1) * 14
+        writePoint(
+          start.x + directionX * reach * t - directionZ * wave,
+          start.y - drop * t,
+          start.z + directionZ * reach * t + directionX * wave,
+          1.2 + (0.3 - 1.2) * t
+        )
       }
     }
 
-    writeRibbon(top, anchor, 2.6, 16, 0)
-    // Two branches leaving the main channel about a third and a half down.
-    const branchA = top.clone().lerp(anchor, 0.34)
-    const branchB = top.clone().lerp(anchor, 0.55)
-    const branchTargetA = branchA.clone().add(new Vector3((Math.random() * 2 - 1) * 120, -170, (Math.random() * 2 - 1) * 90))
-    const branchTargetB = branchB.clone().add(new Vector3((Math.random() * 2 - 1) * 100, -130, (Math.random() * 2 - 1) * 80))
-    writeRibbon(branchA, branchTargetA, 1.1, 5, 3)
-    writeRibbon(branchB, branchTargetB, 0.9, 5, 7)
-
-    positions.needsUpdate = true
+    core.needsUpdate = true
+    glow.needsUpdate = true
   }
 }
 
-const BOLT_MAIN = 16
-const BOLT_BRANCH = 5
-const BOLT_POINTS = BOLT_MAIN + BOLT_BRANCH * 2
-
 /** Index buffer for a 16-point main ribbon plus two 5-point branches. */
-function boltIndex(): number[] {
+function buildBoltIndex(): number[] {
   const index: number[] = []
   let base = 0
   for (const count of [BOLT_MAIN, BOLT_BRANCH, BOLT_BRANCH]) {

@@ -1,6 +1,6 @@
-import { Color, MathUtils, SRGBColorSpace } from 'three'
+import { Color, MathUtils } from 'three'
 
-import type { WeatherParams, WeatherStateId } from '../types'
+import type { BiomeId, WeatherParams, WeatherStateId } from '../types'
 
 interface Profile {
   rain: number
@@ -10,8 +10,6 @@ interface Profile {
   lightning: number
   skyDark: number
   wind: number
-  zenith: number
-  horizon: number
   sun: number
   ambient: number
   wetLens: number
@@ -21,40 +19,104 @@ interface Profile {
 
 /** Twelve states from the CK42BB parameter table, one object each. */
 const PROFILES: Record<WeatherStateId, Profile> = {
-  // Curated atmospheric whitelist: every sky, horizon and fog colour is either
-  // a blue/slate or an amber/sand, so no weather blend can ever land on the
-  // lime-green or purple bands of the hue wheel. Saturation is capped again at
-  // runtime by `sanitizeAtmosphere`.
-  clear: { rain: 0, snow: 0, dust: 0, fog: 0.0005, lightning: 0, skyDark: 0, wind: 0.5, zenith: 0x3b82f6, horizon: 0xdbeafe, sun: 1.5, ambient: 0.4, wetLens: 0, frost: 0, groundFog: 0 },
-  cloudy: { rain: 0, snow: 0, dust: 0, fog: 0.002, lightning: 0, skyDark: 0.2, wind: 0.8, zenith: 0x64748b, horizon: 0xcbd5e1, sun: 0.8, ambient: 0.55, wetLens: 0, frost: 0, groundFog: 0.05 },
-  drizzle: { rain: 0.3, snow: 0, dust: 0, fog: 0.004, lightning: 0, skyDark: 0.3, wind: 0.7, zenith: 0x6b7c90, horizon: 0xaebdcb, sun: 0.6, ambient: 0.5, wetLens: 0.15, frost: 0, groundFog: 0.3 },
-  rain: { rain: 0.7, snow: 0, dust: 0, fog: 0.006, lightning: 0.1, skyDark: 0.5, wind: 1.2, zenith: 0x5a6b7d, horizon: 0x94a3b8, sun: 0.3, ambient: 0.5, wetLens: 0.4, frost: 0, groundFog: 0.1 },
-  heavyRain: { rain: 1, snow: 0, dust: 0, fog: 0.01, lightning: 0.3, skyDark: 0.7, wind: 1.8, zenith: 0x475569, horizon: 0x7c8b9c, sun: 0.18, ambient: 0.45, wetLens: 0.65, frost: 0, groundFog: 0.12 },
-  storm: { rain: 1, snow: 0, dust: 0, fog: 0.015, lightning: 0.8, skyDark: 0.85, wind: 2.5, zenith: 0x334155, horizon: 0x64748b, sun: 0.1, ambient: 0.35, wetLens: 0.8, frost: 0, groundFog: 0.1 },
-  lightSnow: { rain: 0, snow: 0.3, dust: 0, fog: 0.003, lightning: 0, skyDark: 0.15, wind: 0.6, zenith: 0x93aec9, horizon: 0xdbe7f3, sun: 0.7, ambient: 0.6, wetLens: 0, frost: 0.2, groundFog: 0.1 },
-  snow: { rain: 0, snow: 0.7, dust: 0, fog: 0.006, lightning: 0, skyDark: 0.3, wind: 1, zenith: 0x7c93ab, horizon: 0xc7d5e3, sun: 0.45, ambient: 0.65, wetLens: 0, frost: 0.45, groundFog: 0.15 },
-  blizzard: { rain: 0, snow: 1, dust: 0, fog: 0.025, lightning: 0, skyDark: 0.6, wind: 3, zenith: 0x5b6b7e, horizon: 0xb6c4d2, sun: 0.22, ambient: 0.6, wetLens: 0, frost: 0.85, groundFog: 0.2 },
-  fog: { rain: 0, snow: 0, dust: 0, fog: 0.03, lightning: 0, skyDark: 0.25, wind: 0.2, zenith: 0x94a3b8, horizon: 0xcbd5e1, sun: 0.35, ambient: 0.7, wetLens: 0.1, frost: 0.1, groundFog: 1 },
-  sandstorm: { rain: 0, snow: 0, dust: 1, fog: 0.02, lightning: 0.1, skyDark: 0.5, wind: 3, zenith: 0xd6b88d, horizon: 0xe7d5b8, sun: 0.5, ambient: 0.65, wetLens: 0, frost: 0, groundFog: 0.2 },
-  aurora: { rain: 0, snow: 0, dust: 0, fog: 0.001, lightning: 0, skyDark: 0, wind: 0.3, zenith: 0x0b1a2e, horizon: 0x1e3a55, sun: 0.12, ambient: 0.3, wetLens: 0, frost: 0.05, groundFog: 0 }
+  clear: { rain: 0, snow: 0, dust: 0, fog: 0.00005, lightning: 0, skyDark: 0, wind: 0.5, sun: 1.5, ambient: 0.4, wetLens: 0, frost: 0, groundFog: 0 },
+  cloudy: { rain: 0, snow: 0, dust: 0, fog: 0.0002, lightning: 0, skyDark: 0.2, wind: 0.8, sun: 0.8, ambient: 0.55, wetLens: 0, frost: 0, groundFog: 0.05 },
+  drizzle: { rain: 0.3, snow: 0, dust: 0, fog: 0.0004, lightning: 0, skyDark: 0.3, wind: 0.7, sun: 0.6, ambient: 0.5, wetLens: 0.15, frost: 0, groundFog: 0.3 },
+  rain: { rain: 0.7, snow: 0, dust: 0, fog: 0.0006, lightning: 0.1, skyDark: 0.5, wind: 1.2, sun: 0.3, ambient: 0.5, wetLens: 0.4, frost: 0, groundFog: 0.1 },
+  heavyRain: { rain: 1, snow: 0, dust: 0, fog: 0.001, lightning: 0.3, skyDark: 0.7, wind: 1.8, sun: 0.18, ambient: 0.45, wetLens: 0.65, frost: 0, groundFog: 0.12 },
+  storm: { rain: 1, snow: 0, dust: 0, fog: 0.0015, lightning: 0.8, skyDark: 0.85, wind: 2.5, sun: 0.1, ambient: 0.35, wetLens: 0.8, frost: 0, groundFog: 0.1 },
+  lightSnow: { rain: 0, snow: 0.3, dust: 0, fog: 0.0003, lightning: 0, skyDark: 0.15, wind: 0.6, sun: 0.7, ambient: 0.6, wetLens: 0, frost: 0.2, groundFog: 0.1 },
+  snow: { rain: 0, snow: 0.7, dust: 0, fog: 0.0006, lightning: 0, skyDark: 0.3, wind: 1, sun: 0.45, ambient: 0.65, wetLens: 0, frost: 0.45, groundFog: 0.15 },
+  blizzard: { rain: 0, snow: 1, dust: 0, fog: 0.0025, lightning: 0, skyDark: 0.6, wind: 3, sun: 0.22, ambient: 0.6, wetLens: 0, frost: 0.85, groundFog: 0.2 },
+  fog: { rain: 0, snow: 0, dust: 0, fog: 0.003, lightning: 0, skyDark: 0.25, wind: 0.2, sun: 0.35, ambient: 0.7, wetLens: 0.1, frost: 0.1, groundFog: 1 },
+  sandstorm: { rain: 0, snow: 0, dust: 1, fog: 0.002, lightning: 0.1, skyDark: 0.5, wind: 3, sun: 0.5, ambient: 0.65, wetLens: 0, frost: 0, groundFog: 0.2 },
+  aurora: { rain: 0, snow: 0, dust: 0, fog: 0.0001, lightning: 0, skyDark: 0, wind: 0.3, sun: 0.12, ambient: 0.3, wetLens: 0, frost: 0.05, groundFog: 0 }
 }
 
 const BLEND_SECONDS = 2.5
+const BLEND_RATE = 1 / BLEND_SECONDS
+
+export type SkyPaletteId = 'clear' | 'alpine' | 'golden' | 'storm'
+
+/**
+ * The only four skies that exist. Every stop is a blue/slate or a pale peach
+ * horizon; no stop lands on green, olive or magenta, and a stop is only ever
+ * mixed with the same stop of another palette, so the stops themselves keep
+ * warm and cool separated by the mid band.
+ */
+export const SKY_PALETTES: Record<SkyPaletteId, { zenith: number; mid: number; horizon: number }> = {
+  clear: { zenith: 0x1d4ed8, mid: 0x60a5fa, horizon: 0xdbeafe },
+  alpine: { zenith: 0x2563eb, mid: 0x7dd3fc, horizon: 0xe0f2fe },
+  golden: { zenith: 0x3b5998, mid: 0x93c5fd, horizon: 0xfed7aa },
+  storm: { zenith: 0x334155, mid: 0x475569, horizon: 0x94a3b8 }
+}
+
+const BIOME_SKY: Record<BiomeId, SkyPaletteId> = {
+  archipelago: 'clear',
+  inlets: 'alpine',
+  alpine: 'alpine',
+  stormspires: 'storm',
+  aurora: 'storm'
+}
+
+export function biomeSky(id: BiomeId): SkyPaletteId {
+  return BIOME_SKY[id]
+}
+
+/**
+ * Weather -> palette. Warm palettes are never reachable from a weather state;
+ * only the explicit `golden` modifier warms a horizon. Sandstorm goes to the
+ * alpine blues on purpose: an amber sky was the olive blend's other half.
+ */
+const WEATHER_SKY: Record<WeatherStateId, SkyPaletteId> = {
+  clear: 'clear',
+  cloudy: 'alpine',
+  drizzle: 'alpine',
+  fog: 'storm',
+  rain: 'storm',
+  heavyRain: 'storm',
+  storm: 'storm',
+  blizzard: 'storm',
+  snow: 'storm',
+  lightSnow: 'storm',
+  sandstorm: 'alpine',
+  aurora: 'storm'
+}
+
+const GOLDEN = SKY_PALETTES.golden
+const GOLDEN_STOPS = [new Color(GOLDEN.zenith), new Color(GOLDEN.mid), new Color(GOLDEN.horizon)] as const
 
 /**
  * Smoothly blends the twelve weather profiles. Callers push a target state;
  * the machine damps every parameter towards it and exposes the live profile.
+ *
+ * Colours are not damped per channel as free values: the live sky is a mix of
+ * two authored palettes (the outgoing and incoming state's), stop for stop.
  */
 export class WeatherStateMachine {
   params: WeatherParams
   private target: Profile
   private current: Profile
   private targetId: WeatherStateId = 'clear'
+  private biome: SkyPaletteId = 'clear'
+
+  /** Live blended palette stops, in the renderer's working (linear) space. */
+  private readonly sky = [new Color(), new Color(), new Color()] as const
+  /** The incoming state's palette stops. */
+  private readonly skyTarget = [new Color(), new Color(), new Color()] as const
+  /** Golden-hour / lightness output, so the live mix stays gold-free. */
+  private readonly out = [new Color(), new Color(), new Color()] as const
+  private readonly fogColor = new Color()
 
   constructor(initial: WeatherStateId = 'clear') {
     this.target = PROFILES[initial]
     this.current = { ...PROFILES[initial] }
-    this.params = toParams(this.current)
+    const palette = SKY_PALETTES[paletteFor(initial, this.biome)]
+    this.sky[0].setHex(palette.zenith)
+    this.sky[1].setHex(palette.mid)
+    this.sky[2].setHex(palette.horizon)
+    this.refreshColors(0, 0)
+    this.params = this.compose(0)
   }
 
   get stateId(): WeatherStateId {
@@ -67,79 +129,74 @@ export class WeatherStateMachine {
     this.target = PROFILES[id]
   }
 
-  /** Biome hook: adds its base haze on top of the weather haze. */
-  update(dt: number, extraFog = 0): void {
-    const rate = 1 / BLEND_SECONDS
+  /**
+   * @param extraFog     biome haze added on top of the weather haze
+   * @param golden       0..1 push towards the golden palette's stops
+   * @param biomePalette the biome's own sky, used while the weather is clear
+   */
+  update(dt: number, extraFog = 0, golden = 0, biomePalette?: SkyPaletteId): void {
     for (const key of Object.keys(this.current) as Array<keyof Profile>) {
-      this.current[key] = MathUtils.damp(this.current[key], this.target[key], rate, dt)
+      this.current[key] = MathUtils.damp(this.current[key], this.target[key], BLEND_RATE, dt)
     }
-    this.params = toParams(this.current, extraFog)
+    this.biome = biomePalette ?? this.biome
+    this.refreshColors(1 - Math.exp(-dt * BLEND_RATE), golden)
+    this.params = this.compose(extraFog)
+  }
+
+  /**
+   * Damp the live palette towards the incoming state's, then apply the golden
+   * modifier and the uniform `skyDark` lightness, stop for stop. Only
+   * same-index stops meet, so zenith never mixes into horizon.
+   */
+  private refreshColors(blend: number, golden: number): void {
+    const palette = SKY_PALETTES[paletteFor(this.targetId, this.biome)]
+    this.skyTarget[0].setHex(palette.zenith)
+    this.skyTarget[1].setHex(palette.mid)
+    this.skyTarget[2].setHex(palette.horizon)
+
+    const gold = MathUtils.clamp(golden, 0, 1)
+    const darken = 1 - MathUtils.clamp(this.current.skyDark, 0, 1) * 0.35
+    for (let i = 0; i < 3; i++) {
+      const color = this.sky[i].lerp(this.skyTarget[i], blend)
+      this.out[i].copy(color).lerp(GOLDEN_STOPS[i], gold).multiplyScalar(darken)
+    }
+
+    // Haze is the horizon pulled 34% towards the mid stop: same family, so the
+    // terrain's fogged edge still dissolves into the horizon band.
+    this.fogColor.copy(this.out[2]).lerp(this.out[1], 0.34)
   }
 
   /** Average "storminess" used to couple the cloud deck and sun. */
   get storminess(): number {
     return MathUtils.clamp(this.params.skyDarkness * 0.6 + this.params.lightning * 0.4, 0, 1)
   }
-}
 
-/**
- * Hard hue guard. Even if a blend, a biome or a typo pushes a colour towards a
- * forbidden band, the value that reaches the sky dome, the hemisphere light
- * and the fog is clamped back onto the blue <-> amber arc with a sane
- * saturation. Green (66..194 deg) and purple/magenta (250..360 deg) are
- * unreachable by construction.
- *
- * All conversions stay in sRGB so the hex round-trips: `setHex` and `getHex`
- * both default to sRGB, exactly like the `setHex` calls on the receiving side.
- */
-const sanitizeScratch = new Color()
-const sanitizeHsl = { h: 0, s: 0, l: 0 }
-
-const blendA = new Color()
-const blendB = new Color()
-
-/** sRGB-space mix of two packed colours, returned packed. */
-function blendHex(a: number, b: number, t: number): number {
-  return blendA.setHex(a).lerp(blendB.setHex(b), t).getHex()
-}
-
-function sanitize(hex: number): number {
-  const color = sanitizeScratch.setHex(hex)
-  color.getHSL(sanitizeHsl, SRGBColorSpace)
-  const { h, s, l } = sanitizeHsl
-  if (s <= 0.06) return hex
-  const deg = h * 360
-  let hue = deg
-  if (deg > 65 && deg < 195) hue = deg < 130 ? 65 : 195
-  else if (deg >= 250) hue = 250
-  // Curated colours survive untouched; anything clamped lands on a muted
-  // boundary tint rather than a neon one.
-  const saturation = hue === deg ? s : Math.min(0.55, s)
-  color.setHSL(hue / 360, saturation, l, SRGBColorSpace)
-  return color.getHex()
-}
-
-function toParams(profile: Profile, extraFog = 0): WeatherParams {
-  return {
-    rain: profile.rain,
-    snow: profile.snow,
-    dust: profile.dust,
-    lightning: profile.lightning,
-    skyDarkness: profile.skyDark,
-    wind: profile.wind,
-    fogDensity: profile.fog + extraFog,
-    // Haze leans on the zenith by a third: pure horizon colour washes every
-    // distant ridge to white, while a bluer haze keeps aerial depth readable.
-    fogColor: blendHex(sanitize(profile.horizon), sanitize(profile.zenith), 0.34),
-    zenithColor: sanitize(profile.zenith),
-    horizonColor: sanitize(profile.horizon),
-    sunIntensity: profile.sun,
-    ambientIntensity: profile.ambient,
-    groundFog: profile.groundFog,
-    wetLens: profile.wetLens,
-    frost: profile.frost,
-    exposure: 1
+  private compose(extraFog: number): WeatherParams {
+    return {
+      rain: this.current.rain,
+      snow: this.current.snow,
+      dust: this.current.dust,
+      lightning: this.current.lightning,
+      skyDarkness: this.current.skyDark,
+      wind: this.current.wind,
+      fogDensity: this.current.fog + extraFog,
+      fogColor: this.fogColor.getHex(),
+      zenithColor: this.out[0].getHex(),
+      midColor: this.out[1].getHex(),
+      horizonColor: this.out[2].getHex(),
+      sunIntensity: this.current.sun,
+      ambientIntensity: this.current.ambient,
+      groundFog: this.current.groundFog,
+      wetLens: this.current.wetLens,
+      frost: this.current.frost,
+      exposure: 1
+    }
   }
+}
+
+/** Weather owns the sky family; the biome only re-colours a clear sky. */
+function paletteFor(id: WeatherStateId, biome: SkyPaletteId): SkyPaletteId {
+  return id === 'clear' ? biome : WEATHER_SKY[id]
 }
 
 export function colorOf(hex: number): Color {

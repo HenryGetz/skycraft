@@ -56,6 +56,8 @@ export interface WeatherParams {
   fogDensity: number
   fogColor: number
   zenithColor: number
+  /** Middle stop of the vertical sky gradient, so blue and warm never meet. */
+  midColor: number
   horizonColor: number
   sunIntensity: number
   ambientIntensity: number

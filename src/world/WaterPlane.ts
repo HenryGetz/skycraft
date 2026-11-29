@@ -22,8 +22,9 @@ import { CURVATURE, SEA_LEVEL, TERRAIN_FIELD_GLSL, terrainHeight } from './Terra
  * mipmaps and anisotropy.
  */
 
-const WATER_SPAN = 6000
-const WATER_SEGMENTS = 224
+const WATER_SPAN = 4160
+const WATER_SEGMENTS = 64
+
 const WATER_STEP = WATER_SPAN / WATER_SEGMENTS
 
 const VERTEX = /* glsl */ `
@@ -39,12 +40,14 @@ varying float vDepth;
 
 void main() {
   vec2 local = position.xz;
-  vec2 world = uCenter + local;
-  vec2 away = world - uFocus;
-  float y = uSeaLevel - uCurvature * dot(away, away);
-  vDepth = max(0.0, uSeaLevel - terrainHeight(world));
-  vWorld = vec3(world.x, y, world.y);
-  gl_Position = projectionMatrix * viewMatrix * vec4(vWorld, 1.0);
+  vec2 gridPos = uCenter + local;
+  // Same split as the terrain: snapped sample, fractional model offset.
+  vec3 wp = (modelMatrix * vec4(local.x, uSeaLevel, local.y, 1.0)).xyz;
+  vec2 away = wp.xz - uFocus;
+  wp.y -= uCurvature * dot(away, away);
+  vDepth = max(0.0, uSeaLevel - terrainHeight(gridPos));
+  vWorld = wp;
+  gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
 }
 `
 
@@ -133,10 +136,11 @@ export class WaterPlane {
 
   update(camera: Camera, time: number): void {
     this.focus.set(camera.position.x, camera.position.z)
-    this.center.set(
-      Math.round(camera.position.x / WATER_STEP) * WATER_STEP,
-      Math.round(camera.position.z / WATER_STEP) * WATER_STEP
-    )
+    const snapX = Math.round(camera.position.x / WATER_STEP) * WATER_STEP
+    const snapZ = Math.round(camera.position.z / WATER_STEP) * WATER_STEP
+    this.center.set(snapX, snapZ)
+    this.mesh.position.set(camera.position.x - snapX, 0, camera.position.z - snapZ)
+    this.mesh.updateMatrix()
     this.material.uniforms.uTime.value = time
   }
 

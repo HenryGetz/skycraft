@@ -27,15 +27,21 @@ void main() {
   float t = uTime + phase * 13.0;
 
   vec3 base = position;
-  base.y = mod(base.y - fallSpeed * t, uSpawnHeight);
-  base.x += uWind.x * (1.0 - base.y / uSpawnHeight) * 0.55;
-  base.z += uWind.z * (1.0 - base.y / uSpawnHeight) * 0.55;
+  // Wrap into a box that straddles the camera. Wrapping to [0, height] put the
+  // whole field above the eye line, so a forward-facing camera never saw rain.
+  float wrapped = mod(base.y - fallSpeed * t, uSpawnHeight);
+  base.y = wrapped - uSpawnHeight * 0.5;
+  base.x += uWind.x * (1.0 - wrapped / uSpawnHeight) * 0.55;
+  base.z += uWind.z * (1.0 - wrapped / uSpawnHeight) * 0.55;
   base.x = mod(base.x + uSpawnRadius, uSpawnRadius * 2.0) - uSpawnRadius;
   base.z = mod(base.z + uSpawnRadius, uSpawnRadius * 2.0) - uSpawnRadius;
   base += uCamera;
 
-  float active = step(seed, uIntensity);
-  vAlpha = active * uOpacity;
+  float spawned = step(seed, uIntensity);
+  // Drops that wrap right onto the lens read as metre-wide bars; fade them out
+  // inside a couple of metres so the field starts at a believable distance.
+  float toEye = length(base - uCamera);
+  vAlpha = spawned * uOpacity * smoothstep(1.2, 4.5, toEye);
   vUv = aCorner;
 
   float width = 0.09;

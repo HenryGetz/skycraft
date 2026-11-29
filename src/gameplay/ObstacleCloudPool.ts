@@ -38,30 +38,25 @@ export interface Obstacle {
 }
 
 /**
- * One tier of a cloud: a ring of lobes at a fixed height. The base tier is wide
- * and flat, the tower narrows, the cap or anvil flattens out again — that stack
- * is what makes a cumulus read as a cumulus instead of a ball of lumps.
+ * One puff of the authored blueprint. Positions and radii in metres, relative
+ * to the cloud centre. Blueprints are hand-written rather than generated so
+ * every secondary puff is mathematically inside the core's overlap radius:
+ * a cloud is one connected volume, never a snowman or a floating disc.
  */
-interface Tier {
-  /** Tier centre as a fraction of `spread[1]`, -1 (base) .. 1 (top). */
+interface Puff {
+  x: number
   y: number
-  /** Horizontal radius multiplier over `spread[0]` / `spread[2]`. */
-  width: number
-  /** Lobe radius multiplier. */
-  size: number
-  /** Vertical squash of the lobes in this tier (1 = round). */
-  squash: number
-  /** Lobes in this tier. */
-  lobes: number
-  /** Colour multiplier for this tier. */
+  z: number
+  rx: number
+  ry: number
+  rz: number
+  /** Multiplier over the archetype's lit colour. */
   tint: number
 }
 
 interface Archetype {
-  /** Half-extent of the lobe centres: x, y, z, metres. */
+  /** Half-extent of the blueprint, metres; also the fair-play frame. */
   spread: [number, number, number]
-  /** Lobe radius range, metres. */
-  size: [number, number]
   /** Analytical hitbox radius before the fair-play shrink, metres. */
   radius: number
   /** Lit mass colour, per instance. */
@@ -70,7 +65,7 @@ interface Archetype {
   belly: number
   /** How many clouds of this kind can exist at once. */
   capacity: number
-  layers: Tier[]
+  puffs: Puff[]
 }
 
 /** Fair-play shrink so a near miss never reads as a hit. */
@@ -90,63 +85,69 @@ const STORM_TINT = new Color('#334155')
  * periwinkle sky bounce and a rim term; per-instance colour carries the weather.
  */
 const ARCHETYPES: Record<ObstacleKind, Archetype> = {
+  // Wide, flat-bottomed cumulus: 2.2 : 1 : 1.4. One broad base carries four
+  // shoulder puffs and two domes; every centre sits well inside the core.
   thermal: {
-    spread: [16, 16, 13],
-    size: [11, 16],
+    spread: [17, 11, 11],
     radius: 21,
-    top: '#fffaf0',
-    belly: 0.84,
+    top: '#fffbeb',
+    belly: 0.66,
     capacity: 10,
-    layers: [
-      // Flat underside.
-      { y: -0.68, width: 1, size: 0.92, squash: 0.46, lobes: 3, tint: 0.62 },
-      // Broad mid-body.
-      { y: -0.1, width: 1.05, size: 1, squash: 0.86, lobes: 3, tint: 0.86 },
-      // Two or three lush domes rising from the top.
-      { y: 0.52, width: 0.62, size: 0.94, squash: 1.08, lobes: 2, tint: 0.98 },
-      { y: 0.9, width: 0.3, size: 0.72, squash: 1.12, lobes: 1, tint: 1 }
+    puffs: [
+      { x: 0, y: -2.4, z: 0, rx: 15.5, ry: 6.4, rz: 10.5, tint: 0.9 },
+      { x: -10.5, y: -1.2, z: 1.6, rx: 8.6, ry: 5.2, rz: 7.2, tint: 0.94 },
+      { x: 10, y: -1.6, z: -1.2, rx: 8.4, ry: 5, rz: 7, tint: 0.94 },
+      { x: -4.6, y: 2.6, z: -3.4, rx: 7.4, ry: 5.4, rz: 6.4, tint: 1 },
+      { x: 4.2, y: 3.1, z: 2.8, rx: 7.2, ry: 5.6, rz: 6.2, tint: 1 },
+      { x: 0, y: 4.6, z: -0.6, rx: 6.4, ry: 5.2, rz: 5.6, tint: 1.04 }
     ]
   },
+  // Sleek shelf: 4.0 : 0.45 : 1.8, layered wide ellipsoids, no vertical stack.
   stratus: {
-    spread: [30, 5, 19],
-    size: [16, 24],
+    spread: [30, 5, 14],
     radius: 26,
     top: '#f8fbff',
+    belly: 0.8,
+    capacity: 8,
+    puffs: [
+      { x: 0, y: 0, z: 0, rx: 28, ry: 3.6, rz: 13, tint: 0.96 },
+      { x: -17, y: -0.8, z: 2.6, rx: 13, ry: 3, rz: 8.6, tint: 0.92 },
+      { x: 16, y: 0.5, z: -2.2, rx: 12, ry: 2.8, rz: 8.2, tint: 1 },
+      { x: -6.5, y: 1.6, z: -1.4, rx: 10.5, ry: 2.6, rz: 7.4, tint: 1.03 },
+      { x: 7, y: -1.4, z: 3.2, rx: 10, ry: 2.5, rz: 7, tint: 0.9 }
+    ]
+  },
+  // Storm tower: dark slate base, rising column, wide flat anvil on top.
+  cumulonimbus: {
+    spread: [24, 30, 18],
+    radius: 29,
+    top: '#475569',
+    belly: 0.48,
+    capacity: 8,
+    puffs: [
+      { x: 0, y: -18, z: 0, rx: 21, ry: 7.5, rz: 14, tint: 0.86 },
+      { x: -11, y: -15.5, z: 2, rx: 10, ry: 6.4, rz: 9, tint: 0.9 },
+      { x: 11, y: -16.5, z: -2, rx: 9.6, ry: 6, rz: 8.6, tint: 0.9 },
+      { x: -3, y: -6, z: -1, rx: 12.5, ry: 9.5, rz: 10.5, tint: 0.98 },
+      { x: 5, y: 2, z: 1.5, rx: 10.5, ry: 9.5, rz: 9, tint: 1.02 },
+      { x: -1, y: 9, z: -1, rx: 9.5, ry: 8, rz: 8.4, tint: 1.04 },
+      { x: 0, y: 17.5, z: 0, rx: 20, ry: 5.2, rz: 12, tint: 1.06 },
+      { x: -12, y: 18.5, z: 1.5, rx: 9, ry: 3.6, rz: 7.5, tint: 1.04 },
+      { x: 12, y: 18, z: -1.5, rx: 8.6, ry: 3.4, rz: 7.2, tint: 1.02 }
+    ]
+  },
+  // Crosswind streak: long, thin, cool silver.
+  shear: {
+    spread: [26, 5, 10],
+    radius: 24,
+    top: '#cbd5e1',
     belly: 0.78,
     capacity: 8,
-    layers: [
-      { y: -0.42, width: 1, size: 1, squash: 0.36, lobes: 5, tint: 0.58 },
-      { y: 0.34, width: 0.8, size: 0.86, squash: 0.3, lobes: 3, tint: 0.92 }
-    ]
-  },
-  cumulonimbus: {
-    spread: [24, 42, 18],
-    size: [14, 21],
-    radius: 29,
-    top: '#dbe7f3',
-    belly: 0.58,
-    capacity: 8,
-    layers: [
-      // Broad dark base.
-      { y: -0.78, width: 1.1, size: 1, squash: 0.5, lobes: 4, tint: 0.5 },
-      // Tower.
-      { y: -0.15, width: 0.72, size: 0.98, squash: 1.05, lobes: 3, tint: 0.76 },
-      { y: 0.48, width: 0.6, size: 0.86, squash: 1.1, lobes: 2, tint: 0.9 },
-      // Flat-topped anvil, wider than the tower.
-      { y: 0.94, width: 1.5, size: 0.62, squash: 0.24, lobes: 3, tint: 1 }
-    ]
-  },
-  shear: {
-    spread: [26, 6, 13],
-    size: [13, 18],
-    radius: 24,
-    top: '#f1f5f9',
-    belly: 0.7,
-    capacity: 8,
-    layers: [
-      { y: -0.5, width: 1.2, size: 0.82, squash: 0.28, lobes: 3, tint: 0.55 },
-      { y: 0.05, width: 1, size: 0.7, squash: 0.24, lobes: 3, tint: 0.88 },
-      { y: 0.52, width: 0.66, size: 0.5, squash: 0.22, lobes: 2, tint: 1 }
+    puffs: [
+      { x: 0, y: 0, z: 0, rx: 25, ry: 3, rz: 9.5, tint: 0.96 },
+      { x: -16, y: 0.6, z: 1.8, rx: 10, ry: 2.4, rz: 6.4, tint: 1.02 },
+      { x: 15, y: -0.7, z: -1.6, rx: 9.6, ry: 2.2, rz: 6, tint: 0.92 },
+      { x: 4, y: 1.2, z: 2.2, rx: 8.4, ry: 2, rz: 5.4, tint: 1.04 }
     ]
   }
 }
@@ -221,18 +222,6 @@ interface KindPool {
   free: number[]
 }
 
-/** Deterministic per-lobe RNG so an archetype builds the same silhouette. */
-function mulberry32(seed: number): () => number {
-  let state = seed >>> 0
-  return () => {
-    state = (state + 0x6d2b79f5) >>> 0
-    let t = state
-    t = Math.imul(t ^ (t >>> 15), t | 1)
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
-  }
-}
-
 /**
  * Icosphere with deterministic organic displacement, welded, plus a baked
  * crown-to-belly tint in `cloudTint`.
@@ -266,45 +255,34 @@ function createLobe(source: IcosahedronGeometry): BufferGeometry {
   return geometry
 }
 
-/** One merged geometry per archetype: every lobe is one transformed copy. */
-function buildArchetype(archetype: Archetype, seed: number): BufferGeometry {
-  const random = mulberry32(seed)
-  const base = createLobe(new IcosahedronGeometry(1, 2))
+/**
+ * One merged geometry per archetype: every blueprint puff is one transformed,
+ * tinted copy of a single 80-triangle lobe. No per-instance randomness, so the
+ * silhouette is exactly the authored one at every spawn.
+ */
+function buildArchetype(archetype: Archetype): BufferGeometry {
+  const base = createLobe(new IcosahedronGeometry(1, 1))
   const lobes: BufferGeometry[] = []
   const matrix = new Matrix4()
   const offset = new Vector3()
   const scale = new Vector3()
   const spin = new Quaternion()
   const tint = new Color()
-  const white = new Color(1, 1, 1)
 
-  for (const tier of archetype.layers) {
-    const radiusX = archetype.spread[0] * tier.width
-    const radiusZ = archetype.spread[2] * tier.width
-    for (let lobe = 0; lobe < tier.lobes; lobe += 1) {
-      const first = lobe === 0
-      offset.set(
-        first ? 0 : (random() * 2 - 1) * radiusX,
-        archetype.spread[1] * tier.y + (first ? 0 : (random() * 2 - 1) * archetype.spread[1] * 0.1),
-        first ? 0 : (random() * 2 - 1) * radiusZ
-      )
-      const size = (archetype.size[0] + random() * (archetype.size[1] - archetype.size[0])) * tier.size
-      const radial = Math.min(1, Math.abs(offset.x) / (radiusX || 1) + Math.abs(offset.z) / (radiusZ || 1))
-      const shrunk = size * (1 - 0.16 * radial)
-      scale.set(shrunk * (1.06 + random() * 0.16), shrunk * tier.squash, shrunk * (1.02 + random() * 0.12))
-      spin.setFromAxisAngle(new Vector3(0, 1, 0), random() * Math.PI * 2)
-      matrix.compose(offset, spin, scale)
+  for (const puff of archetype.puffs) {
+    offset.set(puff.x, puff.y, puff.z)
+    scale.set(puff.rx, puff.ry, puff.rz)
+    spin.setFromAxisAngle(new Vector3(0, 1, 0), puff.x * 0.05 + puff.z * 0.03)
+    matrix.compose(offset, spin, scale)
 
-      const copy = base.clone()
-      copy.applyMatrix4(matrix)
-      const shade = 0.88 + tier.tint * 0.18
-      tint.copy(white).multiplyScalar(shade)
-      const attribute = copy.getAttribute('cloudTint') as BufferAttribute
-      for (let index = 0; index < attribute.count; index += 1) {
-        attribute.setXYZ(index, attribute.getX(index) * tint.r, attribute.getY(index) * tint.g, attribute.getZ(index) * tint.b)
-      }
-      lobes.push(copy)
+    const copy = base.clone()
+    copy.applyMatrix4(matrix)
+    tint.setScalar(puff.tint)
+    const attribute = copy.getAttribute('cloudTint') as BufferAttribute
+    for (let index = 0; index < attribute.count; index += 1) {
+      attribute.setXYZ(index, attribute.getX(index) * tint.r, attribute.getY(index) * tint.g, attribute.getZ(index) * tint.b)
     }
+    lobes.push(copy)
   }
 
   const merged = mergeGeometries(lobes, false) ?? base
@@ -327,16 +305,9 @@ export class ObstacleCloudPool {
   private readonly tint = new Color()
 
   constructor(_tier: GraphicsTier) {
-    const seeds: Record<ObstacleKind, number> = {
-      thermal: 0x1b873593,
-      stratus: 0x2545f491,
-      cumulonimbus: 0x51ed2701,
-      shear: 0x27d4eb2d
-    }
-
     this.pools = (Object.keys(ARCHETYPES) as ObstacleKind[]).map(kind => {
       const archetype = ARCHETYPES[kind]
-      const geometry = buildArchetype(archetype, seeds[kind])
+      const geometry = buildArchetype(archetype)
       const material = new ShaderMaterial({
         vertexShader: VERTEX,
         fragmentShader: FRAGMENT,
@@ -411,7 +382,7 @@ export class ObstacleCloudPool {
     }
   }
 
-  spawn(kind: ObstacleKind, x: number, y: number, z: number, weather: WeatherParams): Obstacle | null {
+  spawn(kind: ObstacleKind, x: number, y: number, z: number, weather: WeatherParams, scale = 1): Obstacle | null {
     const pool = this.pools.find(candidate => candidate.kind === kind)
     if (pool === undefined || pool.free.length === 0) return null
     const slot = pool.free.pop() as number
@@ -423,16 +394,16 @@ export class ObstacleCloudPool {
     entry.hit = false
     entry.radius = archetype.radius * HITBOX_SHRINK
     entry.yaw = Math.random() * Math.PI * 2
-    entry.size = 0.9 + Math.random() * 0.2
+    entry.size = (0.9 + Math.random() * 0.2) * Math.min(scale, 1.4)
     entry.cloud.position.set(x, y, z)
     entry.position.set(x, y, z)
     this.writeMatrix(entry)
 
     // Weather grading: storms pull the cluster into slate, dust warms it.
-    const dark = 1 - weather.skyDarkness * 0.5
+    const dark = 1 - weather.skyDarkness * 0.55
     this.tint.set(archetype.top).multiplyScalar(dark)
     if (weather.dust > 0.2) this.tint.lerp(DUST_TINT, weather.dust * 0.4)
-    if (weather.skyDarkness > 0.35) this.tint.lerp(STORM_TINT, (weather.skyDarkness - 0.35) / 0.65 * 0.5)
+    if (weather.skyDarkness > 0.3) this.tint.lerp(STORM_TINT, (weather.skyDarkness - 0.3) / 0.7 * 0.62)
     pool.mesh.setColorAt(slot, this.tint)
     if (pool.mesh.instanceColor !== null) pool.mesh.instanceColor.needsUpdate = true
 
@@ -472,6 +443,29 @@ export class ObstacleCloudPool {
     }
     mesh.instanceMatrix.needsUpdate = true
     if (mesh.instanceColor !== null) mesh.instanceColor.needsUpdate = true
+  }
+
+  /**
+   * Base of the nearest active cumulonimbus ahead of the camera, in world
+   * space. Lightning starts there, so bolts come out of a tower the player can
+   * actually see instead of from an arbitrary point in the sky.
+   */
+  stormBase(camera: Camera, out: Vector3): boolean {
+    let best = -Infinity
+    let found = false
+    for (const entry of this.active) {
+      if (entry.kind !== 'cumulonimbus') continue
+      const worldX = entry.cloud.position.x
+      const worldZ = entry.cloud.position.z + this.group.position.z
+      const ahead = camera.position.z - worldZ
+      if (ahead < 60) continue
+      if (ahead > best) continue
+      best = ahead
+      const baseY = entry.cloud.position.y - 30 * entry.size
+      out.set(worldX, baseY, worldZ)
+      found = true
+    }
+    return found
   }
 
   dispose(): void {

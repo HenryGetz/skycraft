@@ -10,7 +10,7 @@
 
 * { box-sizing: border-box; }
 
-html, body {
+html, body, #app, #root, canvas {
   margin: 0;
   height: 100%;
   overflow: hidden;
@@ -20,7 +20,14 @@ html, body {
   font-family: var(--font);
   -webkit-font-smoothing: antialiased;
   -webkit-tap-highlight-color: transparent;
+  /* iOS: without the callout and selection locks a long press raises the
+     magnifying loupe over the canvas even when nothing is selected. */
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
 }
+
+html, body, #app, #root, canvas { touch-action: none; }
 
 #app {
   position: fixed;
@@ -28,7 +35,7 @@ html, body {
   touch-action: none;
 }
 
-canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+canvas { display: block; width: 100%; height: 100%; touch-action: none; pointer-events: auto; }
 
 /* ---------- HUD ---------- */
 .hud {

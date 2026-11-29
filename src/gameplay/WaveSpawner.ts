@@ -69,7 +69,15 @@ export class WaveSpawner {
       const kind = pickKind(stormBias, weather)
       const x = LANES[lane] * CORRIDOR
       const y = clampAltitude(this.controller.state.altitude + band)
-      this.pool.spawn(kind, x, y, SPAWN_Z + Math.random() * 120, weather)
+      const spawnZ = SPAWN_Z + Math.random() * 120
+      const tower = this.pool.spawn(kind, x, y, spawnZ, weather, stormBias ? 1.18 : 1)
+      // A storm is a wall, not a row of solo clouds: stack two companions onto
+      // a third of the storm towers so the corridor narrows into real weather.
+      if (tower !== null && kind === 'cumulonimbus' && stormBias && Math.random() < 0.34) {
+        const side = Math.random() < 0.5 ? -1 : 1
+        this.pool.spawn('cumulonimbus', x + side * tower.radius * 2.2, y + (Math.random() - 0.4) * 40, spawnZ + 60 + Math.random() * 90, weather, 1.12)
+        this.pool.spawn('cumulonimbus', x - side * tower.radius * 1.7, y + (Math.random() - 0.5) * 55, spawnZ + 130 + Math.random() * 90, weather, 1.08)
+      }
     }
     // Occasionally block the middle band of the open lane too, leaving the
     // player a vertical choice instead of a pure lateral one.

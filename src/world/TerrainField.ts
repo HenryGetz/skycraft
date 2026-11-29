@@ -18,17 +18,45 @@ import { BIOMES } from './BiomeProgression'
 /** Water plane height, metres: one plane for every biome. */
 export const SEA_LEVEL = 0
 /** Side length of the terrain grid, metres. */
-export const TILE_SIZE = 5200
-/** Grid segments per side: 151 x 151 vertices, the entire world. */
-export const TILE_SEGMENTS = 200
+export const TILE_SIZE = 4160
+/** Grid segments per side: 161 x 161 vertices, the entire world. */
+export const TILE_SEGMENTS = 160
 /** Grid step in metres; also the snap step of the scrolling mesh. */
 export const TILE_STEP = TILE_SIZE / TILE_SEGMENTS
 /** Plane curvature: `y -= CURVATURE * d^2` in metres, d = distance from focus. */
-export const CURVATURE = 0.000008
+export const CURVATURE = 0.000011
 /** Half-width of a biome cross-fade, metres. */
 export const BIOME_BLEND = 300
 /** Sample spacing used for the finite-difference normal, metres. */
 export const NORMAL_STEP = 5
+
+/**
+ * Field constants. They are interpolated into the GLSL below, so the shader can
+ * never drift from the JS again: one number, one place. (The last drift, a hard
+ * coded `mix(-240, 20)` against a JS `lerp(-260, 70)`, put trees 50 m above the
+ * water the GPU drew.)
+ */
+const WARP_AMP = 90
+/** Continental mask: scale of the big wet/dry pattern. */
+const LAND_SCALE = 0.00075
+const LAND_OCTAVES = 3
+const LAND_LO = 0.305
+const LAND_HI = 0.63
+/** Island envelope: the mask is gated by a second, larger noise so the map
+ *  reads as archipelagos and fjords rather than evenly scattered specks. */
+const ISLAND_FLOOR = 0.46
+/** Ridged multifractal: scale, amplitude, sharpen exponent. */
+const RIDGE_SCALE = 0.0005
+const RIDGE_AMP = 640
+const RIDGE_POW = 1.8
+/** Broad roughness plus metre-scale relief so hills are not poured plastic. */
+const DETAIL_SCALE = 0.004
+const DETAIL_AMP = 16
+const MICRO_SCALE = 0.011
+const MICRO_AMP = 4.5
+/** Sea floor depth under the mask, and the dry-side rise above it. */
+const SEA_FLOOR = -300
+const COAST_RISE = 92
 
 /** Peak relief multiplier: the archipelago (640 m of relief) is 1.0. */
 export function reliefOf(biome: BiomeConfig): number {
@@ -114,11 +142,12 @@ function ridged(x: number, z: number): number {
   let norm = 0
   let px = x
   let pz = z
-  // Two octaves: the third lands at ~150 m wavelength, which a 26 m grid renders
-  // as a vertical curtain rather than a ridge.
-  for (let octave = 0; octave < 2; octave += 1) {
+  // Three octaves: the third lands near 480 m, exactly the scale that reads as
+  // ridgelines from the flight deck; at 26 m cells it still has 18 vertices per
+  // wavelength, so it sharpens the crests instead of aliasing into a curtain.
+  for (let octave = 0; octave < 3; octave += 1) {
     const n = 1 - Math.abs(noise2(px, pz) * 2 - 1)
-    sum += n * n * amp
+    sum += Math.pow(n, 1.8) * amp
     norm += amp
     amp *= 0.46
     px = px * 2.07 + 31.3
@@ -128,31 +157,38 @@ function ridged(x: number, z: number): number {
 }
 
 /**
- * Terrain height in metres. Sea level is 0; the field mixes a continental mask
- * (islands vs. basins) with a ridged range term, so roughly two thirds of the
- * visible tile is dry land with peaks well above the 500 m flight deck.
+ * Terrain height in metres. Sea level is 0; the field blends a continental
+ * mask (islands vs. basins), an island envelope and a ridged multifractal, so
+ * most of the visible tile is dry, sculpted land with jagged ridges well above
+ * the 500 m flight deck.
  *
- * The same function is transcribed in `TERRAIN_FIELD_GLSL`. Keep the two in
- * lockstep: every constant below exists verbatim in the shader.
+ * The same function is transcribed in `TERRAIN_FIELD_GLSL` from the constants
+ * above, so the two can never disagree about where the shoreline is.
  */
 export function terrainHeight(x: number, z: number): number {
   const relief = reliefAt(z)
   const wx = noise2(x * 0.0011 + 11.3, z * 0.0011 + 4.7)
   const wz = noise2(x * 0.0011 + 29.1, z * 0.0011 + 51.2)
-  const warpedX = x + (wx - 0.5) * 90
-  const warpedZ = z + (wz - 0.5) * 90
+  const warpedX = x + (wx - 0.5) * WARP_AMP
+  const warpedZ = z + (wz - 0.5) * WARP_AMP
 
-  const land = fbm(warpedX * 0.00075, warpedZ * 0.00075, 2)
-  const mask = smoothstep(0.2, 0.6, land)
-  const range = ridged(warpedX * 0.0005, warpedZ * 0.0005)
-  const detail = fbm(warpedX * 0.004, warpedZ * 0.004, 2) - 0.5
+  // The envelope rides the warp noise that is already in hand, so the map is
+  // grouped into archipelagos and fjords instead of evenly speckled islands.
+  const envelope = LAND_LO - 0.02 + (ISLAND_FLOOR + (1 - ISLAND_FLOOR) * smoothstep(0.25, 0.75, wz)) * (LAND_HI - LAND_LO)
+  const land = fbm(warpedX * LAND_SCALE, warpedZ * LAND_SCALE, LAND_OCTAVES)
+  const mask = smoothstep(LAND_LO, envelope, land)
+  const range = ridged(warpedX * RIDGE_SCALE, warpedZ * RIDGE_SCALE)
+  const detail = fbm(warpedX * DETAIL_SCALE, warpedZ * DETAIL_SCALE, 2) - 0.5
+  const micro = noise2(warpedX * MICRO_SCALE + 3.1, warpedZ * MICRO_SCALE + 8.9) - 0.5
 
-  // `pow` keeps the broad shoulders low and lets only the strong ridges rise,
-  // so the flight deck clears most of the land instead of threading a canyon.
-  // The dry side of the mask rises to 90 m, not 20: with a 20 m ceiling the
-  // coast sat a metre or two above the sea for kilometres, so every bay was
-  // a tidal flat and the sand band covered half the land.
-  return (lerp(-260, 70, mask) + Math.pow(range, 1.5) * 560.0 * mask + detail * 14.0 * mask) * relief
+  // `pow` keeps the broad shoulders low and lets only the strong crests rise;
+  // the micro octave breaks the ridges into rock shelves instead of clay.
+  return (
+    lerp(SEA_FLOOR, COAST_RISE, mask) +
+    Math.pow(range, RIDGE_POW) * RIDGE_AMP * mask +
+    detail * DETAIL_AMP * mask +
+    micro * MICRO_AMP * mask
+  ) * relief
 }
 
 /**
@@ -249,9 +285,9 @@ float fieldRidged(vec2 p) {
   float sum = 0.0;
   float amp = 0.55;
   float norm = 0.0;
-  for (int i = 0; i < 2; i++) {
+  for (int i = 0; i < 3; i++) {
     float n = 1.0 - abs(fieldNoise(p) * 2.0 - 1.0);
-    sum += n * n * amp;
+    sum += pow(n, ${RIDGE_POW.toFixed(3)}) * amp;
     norm += amp;
     amp *= 0.46;
     p = p * 2.07 + vec2(31.3, 7.9);
@@ -266,17 +302,26 @@ ${reliefGlsl()}
   return relief;
 }
 
+// Everything below is generated from the JS constants in this file. Do not
+// hand-edit a number here: change the constant and both sides move together.
 float terrainHeight(vec2 p) {
   float relief = reliefAt(p.y);
   float wx = fieldNoise(vec2(p.x * 0.0011 + 11.3, p.y * 0.0011 + 4.7));
   float wz = fieldNoise(vec2(p.x * 0.0011 + 29.1, p.y * 0.0011 + 51.2));
-  vec2 warped = p + (vec2(wx, wz) - 0.5) * 90.0;
+  vec2 warped = p + (vec2(wx, wz) - 0.5) * ${WARP_AMP.toFixed(3)};
 
-  float land = fieldFbm(warped * 0.00075, 2);
-  float mask = smoothstep(0.2, 0.6, land);
-  float range = fieldRidged(warped * 0.0005);
-  float detail = fieldFbm(warped * 0.004, 2) - 0.5;
+  float envelope = ${(LAND_LO - 0.02).toFixed(5)} + (${ISLAND_FLOOR.toFixed(3)} + ${(1 - ISLAND_FLOOR).toFixed(3)} * smoothstep(0.25, 0.75, wz)) * ${(LAND_HI - LAND_LO).toFixed(5)};
+  float land = fieldFbm(warped * ${LAND_SCALE.toFixed(6)}, ${LAND_OCTAVES});
+  float mask = smoothstep(${LAND_LO.toFixed(5)}, envelope, land);
+  float range = fieldRidged(warped * ${RIDGE_SCALE.toFixed(6)});
+  float detail = fieldFbm(warped * ${DETAIL_SCALE.toFixed(6)}, 2) - 0.5;
+  float micro = fieldNoise(vec2(warped.x * ${MICRO_SCALE.toFixed(6)} + 3.1, warped.y * ${MICRO_SCALE.toFixed(6)} + 8.9)) - 0.5;
 
-  return (mix(-240.0, 20.0, mask) + pow(range, 1.5) * 560.0 * mask + detail * 14.0 * mask) * relief;
+  return (
+    mix(${SEA_FLOOR.toFixed(1)}, ${COAST_RISE.toFixed(1)}, mask) +
+    pow(range, ${RIDGE_POW.toFixed(3)}) * ${RIDGE_AMP.toFixed(1)} * mask +
+    detail * ${DETAIL_AMP.toFixed(1)} * mask +
+    micro * ${MICRO_AMP.toFixed(1)} * mask
+  ) * relief;
 }
 `

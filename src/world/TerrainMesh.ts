@@ -47,25 +47,28 @@ varying float vAbove;
 
 void main() {
   vec2 local = position.xz;
-  vec2 world = uCenter + local;
+  vec2 gridPos = uCenter + local;
 
-  float height = terrainHeight(world);
+  float height = terrainHeight(gridPos);
   float step = ${(TILE_STEP * 0.5).toFixed(2)};
-  float hx = terrainHeight(world + vec2(step, 0.0));
-  float hz = terrainHeight(world + vec2(0.0, step));
+  float hx = terrainHeight(gridPos + vec2(step, 0.0));
+  float hz = terrainHeight(gridPos + vec2(0.0, step));
   vec3 normal = normalize(vec3(height - hx, step, height - hz));
 
-  vec2 away = world - uFocus;
-  float curvedY = height - uCurvature * dot(away, away);
+  // Fractional scroll lives in the model matrix (mesh.position), the sample
+  // coordinate stays on the snapped grid. That split is what makes the world
+  // move every frame instead of jumping one 26 m cell at a time, while the
+  // height field is still only ever evaluated on exact grid multiples.
+  vec3 localPos = vec3(local.x, height, local.y);
+  vec3 wp = (modelMatrix * vec4(localPos, 1.0)).xyz;
+  vec2 away = wp.xz - uFocus;
+  wp.y -= uCurvature * dot(away, away);
 
-  vWorld = vec3(world.x, curvedY, world.y);
+  vWorld = wp;
   vNormalW = normal;
-  // Height and slope travel to the fragment stage; the palette bands are mixed
-  // per pixel so a 24 m vertex step never smears a snow line down a cliff.
   vAbove = height - uSeaLevel;
 
-  vec3 transformed = vec3(local.x, curvedY, local.y);
-  gl_Position = projectionMatrix * viewMatrix * vec4(transformed, 1.0);
+  gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
 }
 `
 
@@ -110,42 +113,51 @@ void main() {
   vec3 snow = mix(uSnowA, uSnowB, uPaletteMix);
 
   // One atlas tap: 2.2 km-scale grain that keeps the ranges from reading as
-  // poured plastic, and breaks the banding of the height-based palette.
+  // poured plastic; .b is a separate 400 m forest-patch mask, so low ground
+  // is dark where trees would stand instead of one uniform turf green.
   vec2 grainUv = vWorld.xz * 0.0011;
-  vec2 grainSample = texture2D(uDetail, grainUv).rg;
-  float grain = mix(0.84, 1.16, grainSample.r * 0.65 + grainSample.g * 0.35);
+  vec3 grainSample = texture2D(uDetail, grainUv).rgb;
+  float grain = mix(0.88, 1.12, grainSample.r * 0.65 + grainSample.g * 0.35);
+  float grove = smoothstep(0.42, 0.72, grainSample.b);
 
   float above = vAbove;
-  // Bands track the real height distribution (median land ~90 m), so most of
-  // the ground reads as turf and only shorelines and summits change colour.
-  vec3 albedo = mix(sand, grass, smoothstep(1.2, 9.0, above));
-  albedo = mix(albedo, forest, smoothstep(28.0, 120.0, above));
-  // Height takes the colour off the forest before the slope term does: these
-  // ranges are wide, smooth domes where the normal never gets steep enough to
-  // read as stone on its own.
-  albedo = mix(albedo, rock, smoothstep(180.0, 380.0, above));
-  albedo = mix(albedo, rock, smoothstep(0.58, 0.38, normal.y));
-  albedo = mix(albedo, rockHi, smoothstep(520.0, 760.0, above));
-  float snowy = smoothstep(uSnowLine, uSnowLine + 55.0, above) * smoothstep(0.35, 0.62, normal.y);
-  albedo = mix(albedo, snow, snowy);
-  // Beach line: sand wins right at the water, then hands over to the turf.
-  // Sand belongs to gentle shores only: on a cliff face the height varies
-  // across one cell, and an ungated beach term paints a pale smear down it.
-  float beach = (1.0 - smoothstep(0.4, 1.8, above)) * smoothstep(0.55, 0.85, normal.y);
-  albedo = mix(albedo, sand, beach);
-  albedo *= grain;
+  // Creases: steep ground and valley floors darken before any colour choice,
+  // which is what makes ridges read as rock instead of painted cardboard.
+  float crease = smoothstep(0.94, 0.55, normal.y);
+  float depth = mix(0.86, 1.04, smoothstep(0.0, 220.0, above));
 
-  // Lambert with the 1/pi normalisation baked in: albedo x (sky + sun) stays
-  // inside 0..1.1 for the authored palettes, so ACES never clips to white.
-  vec3 light = vec3(uAmbient * (0.55 + 0.45 * sky)) + uSunColor * uSunIntensity * diffuse * 0.318;
-  vec3 color = albedo * light * 0.88;
+  // Grass lowlands; heather at mid height; stone on anything steep; high rock.
+  vec3 albedo = mix(grass, mix(grass, forest, grove * 0.8), smoothstep(6.0, 90.0, above));
+  albedo = mix(albedo, rock, smoothstep(0.72, 0.45, normal.y));
+  albedo = mix(albedo, rock, smoothstep(260.0, 430.0, above));
+  albedo = mix(albedo, rockHi, smoothstep(560.0, 780.0, above));
+
+  // Snow: on the sky-facing ground only, and its shadow flanks go blue-grey
+  // rather than white. Sunlight never reaches those flanks, so a white albedo
+  // there was what made every summit look pasted on.
+  vec3 shadowSnow = mix(snow, vec3(0.34, 0.42, 0.56), 0.62);
+  vec3 snowColor = mix(shadowSnow, snow, smoothstep(0.18, 0.55, diffuse));
+  float snowy = smoothstep(uSnowLine, uSnowLine + 48.0, above) * smoothstep(0.30, 0.58, normal.y);
+  albedo = mix(albedo, snowColor, snowy);
+
+  // Sand is a shoreline sliver, not a band: only near-flat ground below ~4 m.
+  float beach = (1.0 - smoothstep(0.6, 3.5, above)) * smoothstep(0.80, 0.93, normal.y);
+  albedo = mix(albedo, sand, beach);
+  albedo *= grain * mix(1.0, 0.74, crease) * depth;
+
+  // Lambert with the 1/pi normalisation baked in. Sunlight is warm and
+  // directional, shadows take their tint from the sky and the fog, and the
+  // rock palette is dark enough that a strong sun reads as light, not paint.
+  vec3 skyLight = mix(vec3(0.52, 0.62, 0.80), uFogColor, sky) * mix(0.55, 1.0, sky);
+  vec3 light = uAmbient * skyLight + uSunColor * uSunIntensity * diffuse * 0.42;
+  vec3 color = albedo * light;
 
   float distance = length(vWorld - cameraPosition);
   float fog = 1.0 - exp(-pow(distance * uFogDensity, 2.0));
   // Only the last 100 m of the grid dissolves: the curvature drop already puts
   // the far edge below the horizon, and a wider ramp turned the whole outer
   // third of the world into a white shelf.
-  fog = max(fog, smoothstep(2500.0, 2600.0, distance));
+  fog = max(fog, smoothstep(2000.0, 2320.0, distance));
   color = mix(color, uFogColor, clamp(fog, 0.0, 1.0));
 
   gl_FragColor = vec4(color, 1.0);
@@ -242,10 +254,14 @@ export class TerrainMesh {
     const focusX = camera.position.x
     const focusZ = camera.position.z
     this.focus.set(focusX, focusZ)
-    this.center.set(
-      Math.round(focusX / TILE_STEP) * TILE_STEP,
-      Math.round(focusZ / TILE_STEP) * TILE_STEP
-    )
+    const snapX = Math.round(focusX / TILE_STEP) * TILE_STEP
+    const snapZ = Math.round(focusZ / TILE_STEP) * TILE_STEP
+    this.center.set(snapX, snapZ)
+    // Snap the sampling grid, carry the remainder in the model matrix. The
+    // pair sums to the camera position every frame, so the surface slides
+    // continuously and the sampled field never switches cells mid-frame.
+    this.mesh.position.set(focusX - snapX, 0, focusZ - snapZ)
+    this.mesh.updateMatrix()
 
     const uniforms = this.material.uniforms
     uniforms.uSunDir.value = atmosphere.sunDirection
