@@ -5,6 +5,7 @@ import {
   Euler,
   Group,
   IcosahedronGeometry,
+  InstancedBufferAttribute,
   InstancedMesh,
   Matrix4,
   Quaternion,
@@ -35,6 +36,8 @@ export interface Obstacle {
   /** Spawn-time yaw and size jitter, replayed into the matrix each frame. */
   yaw: number
   size: number
+  /** 0..1 haze cross-fade, last value written to the instance attribute. */
+  fade: number
 }
 
 /**
@@ -152,13 +155,20 @@ const ARCHETYPES: Record<ObstacleKind, Archetype> = {
   }
 }
 
+// Haze cross-fade window, metres of approach: 0 at 880, fully solid by 620.
+const HAZE_OFF = 880
+const HAZE_ON = 620
+
 const VERTEX = /* glsl */ `
 attribute vec3 cloudTint;
+attribute float aFade;
 varying vec3 vTint;
+varying float vFade;
 varying vec3 vWorld;
 varying vec3 vNormalW;
 
 void main() {
+  vFade = aFade;
   vec4 world = modelMatrix * instanceMatrix * vec4(position, 1.0);
   vWorld = world.xyz;
   vNormalW = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * normal);
@@ -181,6 +191,7 @@ uniform float uFlash;
 uniform float uStorm;
 
 varying vec3 vTint;
+varying float vFade;
 varying vec3 vWorld;
 varying vec3 vNormalW;
 
@@ -207,6 +218,10 @@ void main() {
 
   color += uFlash * vec3(0.92, 0.97, 1.0);
   color = mix(color, color * 0.7 + uSky * 0.08, uStorm * 0.5);
+  // Clouds spawn 760 m ahead, which was close enough to watch one blink into
+  // existence. Cross-fading out of the fog colour over the first few hundred
+  // metres of approach makes them condense instead of pop.
+  color = mix(uFog, color, vFade);
 
   gl_FragColor = vec4(clamp(color, 0.0, 1.6), 1.0);
   #include <tonemapping_fragment>
@@ -220,6 +235,7 @@ interface KindPool {
   material: ShaderMaterial
   capacity: number
   free: number[]
+  fade: InstancedBufferAttribute
 }
 
 /**
@@ -321,6 +337,8 @@ export class ObstacleCloudPool {
           uStorm: { value: 0 }
         }
       })
+      const fade = new InstancedBufferAttribute(new Float32Array(archetype.capacity), 1)
+      geometry.setAttribute('aFade', fade)
       const mesh = new InstancedMesh(geometry, material, archetype.capacity)
       mesh.name = `hazard-cloud-${kind}`
       mesh.frustumCulled = false
@@ -330,7 +348,7 @@ export class ObstacleCloudPool {
 
       const free: number[] = []
       for (let slot = archetype.capacity - 1; slot >= 0; slot -= 1) free.push(slot)
-      return { kind, mesh, material, capacity: archetype.capacity, free }
+      return { kind, mesh, material, capacity: archetype.capacity, free, fade }
     })
 
     for (const pool of this.pools) {
@@ -345,14 +363,15 @@ export class ObstacleCloudPool {
           active: false,
           slot,
           yaw: 0,
-          size: 1
+          size: 1,
+          fade: 0
         })
       }
     }
   }
 
   update(
-    _camera: Camera,
+    camera: Camera,
     elapsed: number,
     _delta: number,
     flash = 0,
@@ -372,6 +391,14 @@ export class ObstacleCloudPool {
     for (const entry of this.entries) {
       if (!entry.active) continue
       entry.position.copy(entry.cloud.position)
+      // Distance ahead of the balloon decides the haze cross-fade.
+      const ahead = camera.position.z - (entry.cloud.position.z + this.group.position.z)
+      const fade = 1 - Math.min(1, Math.max(0, (ahead - HAZE_ON) / (HAZE_OFF - HAZE_ON)))
+      if (Math.abs(fade - entry.fade) > 0.004) {
+        entry.fade = fade
+        entry.pool.fade.array[entry.slot] = fade
+        entry.pool.fade.needsUpdate = true
+      }
       this.active.push(entry)
       this.writeMatrix(entry)
     }
@@ -406,6 +433,9 @@ export class ObstacleCloudPool {
     if (weather.skyDarkness > 0.3) this.tint.lerp(STORM_TINT, (weather.skyDarkness - 0.3) / 0.7 * 0.62)
     pool.mesh.setColorAt(slot, this.tint)
     if (pool.mesh.instanceColor !== null) pool.mesh.instanceColor.needsUpdate = true
+    entry.fade = 0
+    pool.fade.array[slot] = 0
+    pool.fade.needsUpdate = true
 
     return entry
   }

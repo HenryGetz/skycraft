@@ -50,6 +50,10 @@ varying vec3 vWorld;
 void main() {
   float distance = length(vWorld - cameraPosition);
   float fog = 1.0 - exp(-pow(distance * uFogDensity, 2.0));
+  // Beyond the detailed 7 km sea this plate is pure horizon: force it to the
+  // exact fog colour the sky's horizon band uses, or it reads as a dark shelf
+  // sitting under the haze.
+  fog = max(fog, smoothstep(6200.0, 8200.0, distance));
   vec3 color = mix(uDeep, uFogColor, clamp(fog, 0.0, 1.0));
   gl_FragColor = vec4(color, 1.0);
   #include <tonemapping_fragment>

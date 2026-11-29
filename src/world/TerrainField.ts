@@ -38,7 +38,14 @@ export const NORMAL_STEP = 5
  */
 const WARP_AMP = 90
 /** Continental mask: scale of the big wet/dry pattern. */
-const LAND_SCALE = 0.00075
+const LAND_SCALE = 0.00055
+/** Minimum width of the coast ramp in mask units, so no shore is a cliff. */
+const COAST_BAND = 0.13
+/** Land the balloon always has under it: inner/outer half-width, metres. */
+const CORRIDOR_INNER = 520
+const CORRIDOR_OUTER = 1500
+/** Mask the corridor floor is lifted to; 0.92 is lowland, not a plateau. */
+const CORRIDOR_LIFT = 0.92
 const LAND_OCTAVES = 3
 const LAND_LO = 0.305
 const LAND_HI = 0.63
@@ -54,9 +61,13 @@ const DETAIL_SCALE = 0.004
 const DETAIL_AMP = 16
 const MICRO_SCALE = 0.011
 const MICRO_AMP = 4.5
-/** Sea floor depth under the mask, and the dry-side rise above it. */
-const SEA_FLOOR = -300
-const COAST_RISE = 92
+/**
+ * Sea floor depth under the mask, and the dry-side rise above it. The floor
+ * used to be -300 m against a 92 m coast: every shoreline was a 400 m wall.
+ * A shallower floor halves the cliff and keeps the sea readable as water.
+ */
+const SEA_FLOOR = -120
+const COAST_RISE = 64
 
 /** Peak relief multiplier: the archipelago (640 m of relief) is 1.0. */
 export function reliefOf(biome: BiomeConfig): number {
@@ -176,7 +187,12 @@ export function terrainHeight(x: number, z: number): number {
   // grouped into archipelagos and fjords instead of evenly speckled islands.
   const envelope = LAND_LO - 0.02 + (ISLAND_FLOOR + (1 - ISLAND_FLOOR) * smoothstep(0.25, 0.75, wz)) * (LAND_HI - LAND_LO)
   const land = fbm(warpedX * LAND_SCALE, warpedZ * LAND_SCALE, LAND_OCTAVES)
-  const mask = smoothstep(LAND_LO, envelope, land)
+  // A floor on the ramp width: where the island envelope pinched against
+  // LAND_LO the mask jumped 0 -> 1 in ~150 m, which is a vertical coast.
+  const mask = smoothstep(LAND_LO, Math.max(envelope, LAND_LO + COAST_BAND), land)
+  // Flight path: guarantee land under the balloon instead of a dead-flat
+  // basin, blended out to the open sea so the corridor is a valley, not a wall.
+  const corridor = 1 - smoothstep(CORRIDOR_INNER, CORRIDOR_OUTER, Math.abs(warpedX))
   const range = ridged(warpedX * RIDGE_SCALE, warpedZ * RIDGE_SCALE)
   const detail = fbm(warpedX * DETAIL_SCALE, warpedZ * DETAIL_SCALE, 2) - 0.5
   const micro = noise2(warpedX * MICRO_SCALE + 3.1, warpedZ * MICRO_SCALE + 8.9) - 0.5
@@ -184,10 +200,10 @@ export function terrainHeight(x: number, z: number): number {
   // `pow` keeps the broad shoulders low and lets only the strong crests rise;
   // the micro octave breaks the ridges into rock shelves instead of clay.
   return (
-    lerp(SEA_FLOOR, COAST_RISE, mask) +
-    Math.pow(range, RIDGE_POW) * RIDGE_AMP * mask +
-    detail * DETAIL_AMP * mask +
-    micro * MICRO_AMP * mask
+    lerp(SEA_FLOOR, COAST_RISE, Math.max(mask, corridor * CORRIDOR_LIFT)) +
+    Math.pow(range, RIDGE_POW) * RIDGE_AMP * Math.max(mask, corridor * CORRIDOR_LIFT) +
+    detail * DETAIL_AMP * Math.max(mask, corridor * CORRIDOR_LIFT) +
+    micro * MICRO_AMP * Math.max(mask, corridor * CORRIDOR_LIFT)
   ) * relief
 }
 
@@ -312,16 +328,18 @@ float terrainHeight(vec2 p) {
 
   float envelope = ${(LAND_LO - 0.02).toFixed(5)} + (${ISLAND_FLOOR.toFixed(3)} + ${(1 - ISLAND_FLOOR).toFixed(3)} * smoothstep(0.25, 0.75, wz)) * ${(LAND_HI - LAND_LO).toFixed(5)};
   float land = fieldFbm(warped * ${LAND_SCALE.toFixed(6)}, ${LAND_OCTAVES});
-  float mask = smoothstep(${LAND_LO.toFixed(5)}, envelope, land);
+  float mask = smoothstep(${LAND_LO.toFixed(5)}, max(envelope, ${(LAND_LO + 0.13).toFixed(5)}), land);
+  float corridor = 1.0 - smoothstep(${CORRIDOR_INNER.toFixed(1)}, ${CORRIDOR_OUTER.toFixed(1)}, abs(warped.x));
+  float cover = max(mask, corridor * ${CORRIDOR_LIFT.toFixed(3)});
   float range = fieldRidged(warped * ${RIDGE_SCALE.toFixed(6)});
   float detail = fieldFbm(warped * ${DETAIL_SCALE.toFixed(6)}, 2) - 0.5;
   float micro = fieldNoise(vec2(warped.x * ${MICRO_SCALE.toFixed(6)} + 3.1, warped.y * ${MICRO_SCALE.toFixed(6)} + 8.9)) - 0.5;
 
   return (
-    mix(${SEA_FLOOR.toFixed(1)}, ${COAST_RISE.toFixed(1)}, mask) +
-    pow(range, ${RIDGE_POW.toFixed(3)}) * ${RIDGE_AMP.toFixed(1)} * mask +
-    detail * ${DETAIL_AMP.toFixed(1)} * mask +
-    micro * ${MICRO_AMP.toFixed(1)} * mask
+    mix(${SEA_FLOOR.toFixed(1)}, ${COAST_RISE.toFixed(1)}, cover) +
+    pow(range, ${RIDGE_POW.toFixed(3)}) * ${RIDGE_AMP.toFixed(1)} * cover +
+    detail * ${DETAIL_AMP.toFixed(1)} * cover +
+    micro * ${MICRO_AMP.toFixed(1)} * cover
   ) * relief;
 }
 `

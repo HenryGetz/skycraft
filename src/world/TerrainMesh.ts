@@ -1,7 +1,6 @@
 import {
   Color,
   Mesh,
-  PlaneGeometry,
   ShaderMaterial,
   Vector2,
   Vector3,
@@ -10,32 +9,25 @@ import {
 } from 'three'
 
 import type { BiomeStage } from './TerrainField'
-import {
-  CURVATURE,
-  TILE_SEGMENTS,
-  TILE_SIZE,
-  TERRAIN_FIELD_GLSL,
-  TILE_STEP,
-  reliefAt,
-  snowLineOf,
-  terrainHeight
-} from './TerrainField'
+import { createRadialDisc } from './RadialDisc'
+import { CURVATURE, TERRAIN_FIELD_GLSL, TILE_STEP, reliefAt, snowLineOf, terrainHeight } from './TerrainField'
 
 /**
  * The entire world in one draw call.
  *
- * A single 3.2 km grid follows the balloon, snapped to its own vertex spacing
- * so the surface never swims. Height, normal, biome colour and planetary
- * curvature are all evaluated in the vertex shader from `TERRAIN_FIELD_GLSL`;
- * the fragment stage is one interpolated colour, one diffuse term and an
- * exponential horizon fog. No texture taps, no noise, no marching.
+ * A camera-centred disc with radius-growing cells (see `createRadialDisc`)
+ * reaches 7 km for ~17k triangles. Heights are evaluated at the vertex's exact
+ * world position, not on a snapped lattice: the old snapped grid slid the mesh
+ * through a fixed height field between snaps, which sheared the surface by up to
+ * a full 26 m cell and made the land visibly lurch. Biome colour, normals and
+ * planetary curvature are all vertex-shader work; the fragment stage is one
+ * interpolated colour, one diffuse term and a radial fade into the fog.
  */
 
 const VERTEX = /* glsl */ `
 ${TERRAIN_FIELD_GLSL}
 
 uniform vec2 uCenter;
-uniform vec2 uFocus;
 uniform float uCurvature;
 uniform float uSeaLevel;
 
@@ -46,6 +38,7 @@ varying vec3 vNormalW;
 varying float vAbove;
 
 void main() {
+  // Continuous world sample: the mesh rides the camera, the field stays put.
   vec2 local = position.xz;
   vec2 gridPos = uCenter + local;
 
@@ -55,14 +48,8 @@ void main() {
   float hz = terrainHeight(gridPos + vec2(0.0, step));
   vec3 normal = normalize(vec3(height - hx, step, height - hz));
 
-  // Fractional scroll lives in the model matrix (mesh.position), the sample
-  // coordinate stays on the snapped grid. That split is what makes the world
-  // move every frame instead of jumping one 26 m cell at a time, while the
-  // height field is still only ever evaluated on exact grid multiples.
-  vec3 localPos = vec3(local.x, height, local.y);
-  vec3 wp = (modelMatrix * vec4(localPos, 1.0)).xyz;
-  vec2 away = wp.xz - uFocus;
-  wp.y -= uCurvature * dot(away, away);
+  vec3 wp = vec3(gridPos.x, height, gridPos.y);
+  wp.y -= uCurvature * dot(local, local);
 
   vWorld = wp;
   vNormalW = normal;
@@ -79,6 +66,7 @@ uniform float uSunIntensity;
 uniform float uAmbient;
 uniform vec3 uFogColor;
 uniform float uFogDensity;
+uniform float uRadius;
 uniform float uSnowLine;
 
 uniform vec3 uSandA;
@@ -154,10 +142,10 @@ void main() {
 
   float distance = length(vWorld - cameraPosition);
   float fog = 1.0 - exp(-pow(distance * uFogDensity, 2.0));
-  // Only the last 100 m of the grid dissolves: the curvature drop already puts
-  // the far edge below the horizon, and a wider ramp turned the whole outer
-  // third of the world into a white shelf.
-  fog = max(fog, smoothstep(2000.0, 2320.0, distance));
+  // The disc rim has to be fully gone before its last ring: a hard edge there
+  // is what read as land spawning in at 2 km. The ramp is a fraction of the
+  // disc radius, so it scales with the world instead of with one old tile size.
+  fog = max(fog, smoothstep(uRadius * 0.52, uRadius * 0.9, distance));
   color = mix(color, uFogColor, clamp(fog, 0.0, 1.0));
 
   gl_FragColor = vec4(color, 1.0);
@@ -180,12 +168,16 @@ export class TerrainMesh {
 
   private readonly material: ShaderMaterial
   private readonly center = new Vector2()
-  private readonly focus = new Vector2()
   private readonly paletteColors: Record<string, Color>
 
+  /** Outer radius of the disc, metres; the fragment fade keys off it. */
+  static readonly RADIUS = 7000
+
   constructor(detail: Texture) {
-    const geometry = new PlaneGeometry(TILE_SIZE, TILE_SIZE, TILE_SEGMENTS, TILE_SEGMENTS)
-    geometry.rotateX(-Math.PI / 2)
+    // 26 m rings out to 1.2 km keep the near field at the old grid's
+    // resolution; beyond that the radius grows by a square-cell ratio, so the
+    // disc reaches 7 km for 39k triangles instead of 51k ending at 2 km.
+    const geometry = createRadialDisc(26, TerrainMesh.RADIUS, 192, 1 + (Math.PI * 2) / 192, 1200)
 
     const paletteColor = (hex: number): Color => new Color(hex)
     this.paletteColors = {
@@ -208,8 +200,8 @@ export class TerrainMesh {
       fragmentShader: FRAGMENT,
       uniforms: {
         uCenter: { value: this.center },
-        uFocus: { value: this.focus },
         uCurvature: { value: CURVATURE },
+        uRadius: { value: TerrainMesh.RADIUS },
         uSeaLevel: { value: 0 },
         uSnowLine: { value: 420 },
         uSunDir: { value: new Vector3(-0.5, 0.79, 0.36).normalize() },
@@ -251,17 +243,10 @@ export class TerrainMesh {
     atmosphere: TerrainAtmosphere,
     seaLevel: number
   ): void {
-    const focusX = camera.position.x
-    const focusZ = camera.position.z
-    this.focus.set(focusX, focusZ)
-    const snapX = Math.round(focusX / TILE_STEP) * TILE_STEP
-    const snapZ = Math.round(focusZ / TILE_STEP) * TILE_STEP
-    this.center.set(snapX, snapZ)
-    // Snap the sampling grid, carry the remainder in the model matrix. The
-    // pair sums to the camera position every frame, so the surface slides
-    // continuously and the sampled field never switches cells mid-frame.
-    this.mesh.position.set(focusX - snapX, 0, focusZ - snapZ)
-    this.mesh.updateMatrix()
+    // No snapping: the mesh is centred exactly on the camera and every vertex
+    // samples the field at its own world position, so the surface is identical
+    // from frame to frame no matter how far the balloon has travelled.
+    this.center.set(camera.position.x, camera.position.z)
 
     const uniforms = this.material.uniforms
     uniforms.uSunDir.value = atmosphere.sunDirection

@@ -100,7 +100,9 @@ export class WaveSpawner {
     entry.hit = true
     this.hooks.onHit(entry.kind)
     if (entry.kind === 'cumulonimbus') {
-      this.controller.damage()
+      // Pass through the volume: no push-out, no velocity reflection, no hop.
+      // The entry itself is the trigger; release it so one cloud fires once.
+      this.controller.enterCloud()
       if (Math.random() < 0.75) this.hooks.flash()
       this.pool.release(entry)
       return

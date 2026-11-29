@@ -75,7 +75,7 @@ void main() {
   // the wind. Sampling by direction keeps the band flat to the horizon.
   // Continuous in elevation: a hard clamp here smears the deck into radial
   // columns right above the horizon.
-  float t = 1100.0 / (max(dir.y, 0.0) + 0.05);
+  float t = 1100.0 / (max(dir.y, 0.0) + 0.06);
   vec2 deck = uCameraPos.xz + dir.xz * t;
   vec2 drift = vec2(uTime * 5.0, uTime * 2.0);
   vec3 broad = texture2D(uClouds, (deck + drift) * 0.00034).rgb;
@@ -84,7 +84,9 @@ void main() {
   float cover = smoothstep(0.46 - uCover * 0.3, 0.7 - uCover * 0.22, field);
   // The deck's far uv lands on a mipped average, so without this the
   // horizon fills in as a solid white sheet instead of a row of clouds.
-  cover *= smoothstep(0.05, 0.2, dir.y);
+  // A 4-degree cut-off made the deck vanish along a visible line; fading out
+  // over 20 degrees lets the cloud band dissolve into the horizon haze.
+  cover *= smoothstep(0.0, 0.35, dir.y);
   cover *= 1.0 - uDarkness * 0.5;
 
   // Storm clouds go slate with the sky instead of staying sunlit white.

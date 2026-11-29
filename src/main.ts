@@ -47,10 +47,15 @@ async function boot(): Promise<void> {
   const loader = new PrewarmLoader(document.body)
   loader.progress(0.1, 'opening the throttle')
 
+  const tier = detectTier()
+
   // Direct-to-canvas rendering only: MSAA in the default framebuffer, ACES tone
-  // mapping, full device pixel ratio. There is no composer and no ping-pong.
+  // mapping. The pixel ratio is capped and then trimmed at runtime: at DPR 3 on
+  // a retina panel a full-screen MSAA frame is ~4x the fill of DPR 1.5, which
+  // was the single biggest cause of the stutter.
   const renderer = new WebGLRenderer({ antialias: true, powerPreference: 'high-performance', alpha: false })
-  renderer.setPixelRatio(window.devicePixelRatio)
+  let pixelRatio = Math.min(window.devicePixelRatio || 1, tier === 'high' ? 1.5 : 1.25)
+  renderer.setPixelRatio(pixelRatio)
   renderer.setSize(window.innerWidth, window.innerHeight)
   renderer.toneMapping = ACESFilmicToneMapping
   renderer.toneMappingExposure = 1.05
@@ -60,10 +65,9 @@ async function boot(): Promise<void> {
   renderer.domElement.style.touchAction = 'none'
   lockTouchSelection(app, renderer.domElement)
 
-  const tier = detectTier()
-
   const scene = new Scene()
-  const camera = new PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.5, 9000)
+  // The terrain disc reaches 7 km; the far plane has to clear it with margin.
+  const camera = new PerspectiveCamera(60, window.innerWidth / window.innerHeight, 1, 12000)
   camera.position.set(0, 511, 95)
 
   const sun = new DirectionalLight('#fff1dd', 3)
@@ -424,11 +428,23 @@ async function boot(): Promise<void> {
 
   await loader.done()
 
+  // Adaptive resolution: if the frame cost stays above 22 ms for ~2 s, drop the
+  // backing store one rung. Never climbs back, so quality cannot oscillate.
+  let slowFrames = 0
+  const trimResolution = (frame: number): void => {
+    slowFrames = frame > 1 / 45 ? slowFrames + 1 : Math.max(0, slowFrames - 2)
+    if (slowFrames < 120 || pixelRatio <= 0.75) return
+    pixelRatio = Math.max(0.75, pixelRatio - 0.25)
+    renderer.setPixelRatio(pixelRatio)
+    slowFrames = 0
+  }
+
   renderer.setAnimationLoop(() => {
     const now = performance.now()
     const frame = Math.min(0.1, (now - last) / 1000)
     last = now
     fps += (1 / Math.max(frame, 1e-3) - fps) * 0.08
+    trimResolution(frame)
     const before = performance.now()
     if (!paused) simulate(Math.min(frame, 0.05))
     const simulatedAt = performance.now()
@@ -467,10 +483,10 @@ function detectTier(): GraphicsTier {
   return coarse || mobile ? 'medium' : 'high'
 }
 
-function applyTier(renderer: WebGLRenderer, _tier: GraphicsTier): void {
-  // Full native resolution on both tiers: the tier switch changes scenery
-  // density, never the crispness of the frame.
-  renderer.setPixelRatio(window.devicePixelRatio)
+function applyTier(renderer: WebGLRenderer, tier: GraphicsTier): void {
+  // The tier switch changes scenery density, never the tree count of the frame,
+  // and the resolution cap stays the same so a switch cannot halve the fill.
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, tier === 'high' ? 1.5 : 1.25))
   renderer.setSize(window.innerWidth, window.innerHeight)
 }
 

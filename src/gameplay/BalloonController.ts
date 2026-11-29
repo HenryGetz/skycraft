@@ -95,8 +95,11 @@ export interface BalloonState extends FlightState {
  *
  * Damage is a three-point envelope: every hit costs a point, tears the fabric
  * (smoke, heavier handling) and grants 1.5 s of i-frames; 500 m of clean flying
- * or a thermal cloud patches one point back. Terrain contact takes every point
- * still on the envelope, so it only spares an already-invulnerable balloon.
+ * or a thermal cloud patches one point back. Cumulonimbus are pass-through
+ * trigger volumes: entering one tears the envelope and shakes the rig, but
+ * never pushes the balloon or reverses its velocity. Terrain contact takes
+ * every point still on the envelope, so it only spares an already-invulnerable
+ * balloon.
  */
 export class BalloonController {
   readonly state: BalloonState
@@ -321,18 +324,19 @@ export class BalloonController {
     this.lateralVelocity += push
   }
 
-  /** Knockback from a cumulonimbus hit. */
-  applyCrash(): void {
-    this.knockback()
-  }
-
   /**
-   * Severe hit (storm cell, lightning, mountain). The first one tears the
-   * envelope — smoke, heavier handling, 500 m to recover; the second pops it.
+   * Cumulonimbus penetration. Clouds are volumetric triggers, not solid
+   * colliders: entering one costs an envelope point and kicks the camera, but
+   * leaves position, speed and climb untouched. The first tear smokes and
+   * handles heavily for 500 m; the second pops the envelope.
    */
-  damage(): void {
+  enterCloud(): void {
     const state = this.state
-    if (state.crashed || state.invulnerable > 0) return
+    if (state.crashed) return
+    // The wobble is independent of i-frames: a cloud is felt every entry even
+    // when the envelope itself is still immune.
+    this.shake = Math.max(this.shake, 2.1)
+    if (state.invulnerable > 0) return
     if (state.condition === 'damaged') {
       this.pop()
       return
@@ -340,8 +344,6 @@ export class BalloonController {
     state.condition = 'damaged'
     state.recovery = 0
     state.invulnerable = INVULNERABLE_SECONDS
-    this.knockback()
-    this.shake = Math.max(this.shake, 1.4)
     this.hooks.onImpact?.(false)
   }
 
@@ -366,16 +368,6 @@ export class BalloonController {
   private terrainFloor(): number {
     return this.hooks.sampleGround(this.state.lateral, this.hooks.worldZ()) + TERRAIN_CLEARANCE
   }
-
-  /** Shared hit response: scrubbed speed, nose-down and altitude loss. */
-  private knockback(): void {
-    const state = this.state
-    state.speed *= 0.45
-    state.climb = -6
-    state.altitude = Math.max(state.altitude - 12, this.terrainFloor())
-  }
-
-
 
   private pop(): void {
     this.state.crashed = true

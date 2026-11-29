@@ -1,14 +1,6 @@
-import {
-  Color,
-  Mesh,
-  PlaneGeometry,
-  ShaderMaterial,
-  Vector2,
-  Vector3,
-  type Camera,
-  type Texture
-} from 'three'
+import { Color, Mesh, ShaderMaterial, Vector2, Vector3, type Camera, type Texture } from 'three'
 
+import { createRadialDisc } from './RadialDisc'
 import { CURVATURE, SEA_LEVEL, TERRAIN_FIELD_GLSL, terrainHeight } from './TerrainField'
 
 /**
@@ -22,29 +14,27 @@ import { CURVATURE, SEA_LEVEL, TERRAIN_FIELD_GLSL, terrainHeight } from './Terra
  * mipmaps and anisotropy.
  */
 
-const WATER_SPAN = 4160
-const WATER_SEGMENTS = 64
-
-const WATER_STEP = WATER_SPAN / WATER_SEGMENTS
+/** Radius of the detailed sea, metres; the terrain disc matches it. */
+const WATER_RADIUS = 7000
 
 const VERTEX = /* glsl */ `
 ${TERRAIN_FIELD_GLSL}
 
 uniform vec2 uCenter;
-uniform vec2 uFocus;
 uniform float uCurvature;
 uniform float uSeaLevel;
+uniform float uRadius;
 
 varying vec3 vWorld;
 varying float vDepth;
 
 void main() {
+  // Continuous world sample, exactly like the terrain: the two surfaces agree
+  // at every frame instead of shearing one snapped cell against the other.
   vec2 local = position.xz;
   vec2 gridPos = uCenter + local;
-  // Same split as the terrain: snapped sample, fractional model offset.
-  vec3 wp = (modelMatrix * vec4(local.x, uSeaLevel, local.y, 1.0)).xyz;
-  vec2 away = wp.xz - uFocus;
-  wp.y -= uCurvature * dot(away, away);
+  vec3 wp = vec3(gridPos.x, uSeaLevel, gridPos.y);
+  wp.y -= uCurvature * dot(local, local);
   vDepth = max(0.0, uSeaLevel - terrainHeight(gridPos));
   vWorld = wp;
   gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
@@ -62,6 +52,7 @@ uniform float uSunIntensity;
 uniform float uAmbient;
 uniform vec3 uFogColor;
 uniform float uFogDensity;
+uniform float uRadius;
 uniform float uTime;
 
 varying vec3 vWorld;
@@ -87,7 +78,10 @@ void main() {
   color = mix(color, uFoam, foam * 0.6);
 
   float fog = 1.0 - exp(-pow(distance * uFogDensity, 2.0));
-  color = mix(color, uFogColor, clamp(fog, 0.0, 0.97));
+  // Same rim ramp as the terrain, one uniform reaching both, so the sea and the
+  // land dissolve into the horizon on the same curve.
+  fog = max(fog, smoothstep(uRadius * 0.52, uRadius * 0.9, distance));
+  color = mix(color, uFogColor, clamp(fog, 0.0, 1.0));
 
   gl_FragColor = vec4(color, 1.0);
   #include <tonemapping_fragment>
@@ -100,19 +94,20 @@ export class WaterPlane {
 
   private readonly material: ShaderMaterial
   private readonly center = new Vector2()
-  private readonly focus = new Vector2()
 
   constructor(ripple: Texture) {
-    const geometry = new PlaneGeometry(WATER_SPAN, WATER_SPAN, WATER_SEGMENTS, WATER_SEGMENTS)
-    geometry.rotateX(-Math.PI / 2)
+    // Coarser than the terrain on purpose: a flat plane only needs vertices
+    // where the shoreline depth probe changes, so 48 segments at a 1.13 ratio
+    // covers the same 7 km for 4k triangles.
+    const geometry = createRadialDisc(30, WATER_RADIUS, 48, 1.13, 900)
 
     this.material = new ShaderMaterial({
       vertexShader: VERTEX,
       fragmentShader: FRAGMENT,
       uniforms: {
         uCenter: { value: this.center },
-        uFocus: { value: this.focus },
         uCurvature: { value: CURVATURE },
+        uRadius: { value: WATER_RADIUS },
         uSeaLevel: { value: SEA_LEVEL },
         uRipple: { value: ripple },
         uShallow: { value: new Color('#268d90') },
@@ -135,12 +130,7 @@ export class WaterPlane {
   }
 
   update(camera: Camera, time: number): void {
-    this.focus.set(camera.position.x, camera.position.z)
-    const snapX = Math.round(camera.position.x / WATER_STEP) * WATER_STEP
-    const snapZ = Math.round(camera.position.z / WATER_STEP) * WATER_STEP
-    this.center.set(snapX, snapZ)
-    this.mesh.position.set(camera.position.x - snapX, 0, camera.position.z - snapZ)
-    this.mesh.updateMatrix()
+    this.center.set(camera.position.x, camera.position.z)
     this.material.uniforms.uTime.value = time
   }
 
