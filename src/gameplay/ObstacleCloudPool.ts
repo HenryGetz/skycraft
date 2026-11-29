@@ -1,50 +1,59 @@
 import {
-  BufferAttribute,
-  BufferGeometry,
   Color,
-  Euler,
+  DynamicDrawUsage,
   Group,
-  IcosahedronGeometry,
   InstancedBufferAttribute,
   InstancedMesh,
-  Matrix4,
-  Quaternion,
+  PlaneGeometry,
   ShaderMaterial,
   Vector3,
   type Camera
 } from 'three'
-import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js'
 
 import type { GraphicsTier, WeatherParams } from '../types'
+import { createPuffAtlas } from './puffAtlas'
 
 export type ObstacleKind = 'cumulonimbus' | 'thermal' | 'stratus' | 'shear'
 
 export interface Obstacle {
   kind: ObstacleKind
-  /** Transform carrier: the wave spawner moves this down the corridor. */
+  /** Transform carrier: the wave spawner advances `.position.z` each frame. */
   cloud: Group
-  /** Local cloud centre, mirrored for cheap collision maths. */
+  /** Camera-relative cloud centre, mirrored for cheap collision maths. */
   position: Vector3
-  /** Collision radius after the fair-play shrink. */
-  radius: number
-  hit: boolean
+  /** Ellipsoid hitbox semi-axes, metres (visual spread shrunk for fair play). */
+  halfExtent: Vector3
+  /** Fraction of the ellipsoid that counts as the damaging core, 0..1. */
+  core: number
+  /** One-shot flag for the pickups (thermal lift, frost, shear shove). */
+  used: boolean
+  /** One-shot flag for core damage, so one storm can never hit twice. */
+  damaged: boolean
+  /** One-shot flag for the near-miss blip, fired on first approach. */
+  near: boolean
+  /** Balloon penetration this frame, 0 at the surface, 1 at the centre. */
+  depth: number
+  /** True while the balloon is inside the softening shell. */
+  inside: boolean
+  /** 0..1 lightning telegraph glow, written into the puff tint each frame. */
+  charge: number
   active: boolean
-  /** Instanced slot inside the archetype mesh. */
   slot: number
-  /** Archetype pool this entry belongs to, resolved at construction. */
-  pool: KindPool
-  /** Spawn-time yaw and size jitter, replayed into the matrix each frame. */
+  /** Kind pool this entry belongs to. */
+  poolIndex: number
+  /** First puff instance owned by this cloud. */
+  base: number
   yaw: number
   size: number
-  /** 0..1 haze cross-fade, last value written to the instance attribute. */
   fade: number
+  /** Puff transforms, yaw applied once at spawn. */
+  puffs: { x: number; y: number; z: number; sx: number; sy: number }[]
 }
 
 /**
- * One puff of the authored blueprint. Positions and radii in metres, relative
- * to the cloud centre. Blueprints are hand-written rather than generated so
- * every secondary puff is mathematically inside the core's overlap radius:
- * a cloud is one connected volume, never a snowman or a floating disc.
+ * One puff of the authored blueprint: offsets and billboard semi-axes in
+ * metres, relative to the cloud centre. Written by hand so every bank reads as
+ * one connected volume instead of a pile of separate blobs.
  */
 interface Puff {
   x: number
@@ -52,427 +61,564 @@ interface Puff {
   z: number
   rx: number
   ry: number
-  rz: number
-  /** Multiplier over the archetype's lit colour. */
-  tint: number
 }
 
 interface Archetype {
-  /** Half-extent of the blueprint, metres; also the fair-play frame. */
+  /** Visual half-extent, metres; also the fair-play frame. */
   spread: [number, number, number]
-  /** Analytical hitbox radius before the fair-play shrink, metres. */
-  radius: number
-  /** Lit mass colour, per instance. */
+  /** Damaging inner core as a fraction of the hitbox. */
+  core: number
+  /** Cool shaded base and sunlit crown, hex. */
+  base: string
   top: string
-  /** Shaded base factor applied by the shader. */
-  belly: number
-  /** How many clouds of this kind can exist at once. */
   capacity: number
+  /** Sprite tiles (0..3) cycled across the puffs for silhouette variety. */
+  tiles: number[]
   puffs: Puff[]
 }
 
+/** Every cloud keeps a fixed block of billboard instances in the one mesh. */
+const MAX_PUFFS = 20
+/**
+ * Per-puff opacity. The atlas sprite is already soft (its core caps near 0.6),
+ * so the bank only reads solid where three or four puffs stack; at 0.3 the
+ * bright crowns dissolved into a bright sky and storms lost their anvils.
+ */
+const PUFF_ALPHA = 0.6
 /** Fair-play shrink so a near miss never reads as a hit. */
-const HITBOX_SHRINK = 0.82
-const SUN_DIRECTION = new Vector3(-0.5, 0.79, 0.36).normalize()
-const SKY_TINT = new Color('#93c5fd')
+const HITBOX_SHRINK = 0.88
+const DESPAWN_Y = -9000
 const DUST_TINT = new Color('#d8b184')
 const STORM_TINT = new Color('#334155')
-
-/**
- * Cloud hazards as four instanced draws, one per archetype.
- *
- * Silhouettes are sculpted from a merged lobe geometry: a flat underside with a
- * broad mid-body and rounded domes for cumulus, a sleek tapered shelf for
- * stratus, a dark base tapering into a wide flat anvil for cumulonimbus, and
- * stretched crosswind wisps for shear. The shader is a soft half-lambert with a
- * periwinkle sky bounce and a rim term; per-instance colour carries the weather.
- */
-const ARCHETYPES: Record<ObstacleKind, Archetype> = {
-  // Wide, flat-bottomed cumulus: 2.2 : 1 : 1.4. One broad base carries four
-  // shoulder puffs and two domes; every centre sits well inside the core.
-  thermal: {
-    spread: [17, 11, 11],
-    radius: 21,
-    top: '#fffbeb',
-    belly: 0.66,
-    capacity: 10,
-    puffs: [
-      { x: 0, y: -2.4, z: 0, rx: 15.5, ry: 6.4, rz: 10.5, tint: 0.9 },
-      { x: -10.5, y: -1.2, z: 1.6, rx: 8.6, ry: 5.2, rz: 7.2, tint: 0.94 },
-      { x: 10, y: -1.6, z: -1.2, rx: 8.4, ry: 5, rz: 7, tint: 0.94 },
-      { x: -4.6, y: 2.6, z: -3.4, rx: 7.4, ry: 5.4, rz: 6.4, tint: 1 },
-      { x: 4.2, y: 3.1, z: 2.8, rx: 7.2, ry: 5.6, rz: 6.2, tint: 1 },
-      { x: 0, y: 4.6, z: -0.6, rx: 6.4, ry: 5.2, rz: 5.6, tint: 1.04 }
-    ]
-  },
-  // Sleek shelf: 4.0 : 0.45 : 1.8, layered wide ellipsoids, no vertical stack.
-  stratus: {
-    spread: [30, 5, 14],
-    radius: 26,
-    top: '#f8fbff',
-    belly: 0.8,
-    capacity: 8,
-    puffs: [
-      { x: 0, y: 0, z: 0, rx: 28, ry: 3.6, rz: 13, tint: 0.96 },
-      { x: -17, y: -0.8, z: 2.6, rx: 13, ry: 3, rz: 8.6, tint: 0.92 },
-      { x: 16, y: 0.5, z: -2.2, rx: 12, ry: 2.8, rz: 8.2, tint: 1 },
-      { x: -6.5, y: 1.6, z: -1.4, rx: 10.5, ry: 2.6, rz: 7.4, tint: 1.03 },
-      { x: 7, y: -1.4, z: 3.2, rx: 10, ry: 2.5, rz: 7, tint: 0.9 }
-    ]
-  },
-  // Storm tower: dark slate base, rising column, wide flat anvil on top.
-  cumulonimbus: {
-    spread: [24, 30, 18],
-    radius: 29,
-    top: '#475569',
-    belly: 0.48,
-    capacity: 8,
-    puffs: [
-      { x: 0, y: -18, z: 0, rx: 21, ry: 7.5, rz: 14, tint: 0.86 },
-      { x: -11, y: -15.5, z: 2, rx: 10, ry: 6.4, rz: 9, tint: 0.9 },
-      { x: 11, y: -16.5, z: -2, rx: 9.6, ry: 6, rz: 8.6, tint: 0.9 },
-      { x: -3, y: -6, z: -1, rx: 12.5, ry: 9.5, rz: 10.5, tint: 0.98 },
-      { x: 5, y: 2, z: 1.5, rx: 10.5, ry: 9.5, rz: 9, tint: 1.02 },
-      { x: -1, y: 9, z: -1, rx: 9.5, ry: 8, rz: 8.4, tint: 1.04 },
-      { x: 0, y: 17.5, z: 0, rx: 20, ry: 5.2, rz: 12, tint: 1.06 },
-      { x: -12, y: 18.5, z: 1.5, rx: 9, ry: 3.6, rz: 7.5, tint: 1.04 },
-      { x: 12, y: 18, z: -1.5, rx: 8.6, ry: 3.4, rz: 7.2, tint: 1.02 }
-    ]
-  },
-  // Crosswind streak: long, thin, cool silver.
-  shear: {
-    spread: [26, 5, 10],
-    radius: 24,
-    top: '#cbd5e1',
-    belly: 0.78,
-    capacity: 8,
-    puffs: [
-      { x: 0, y: 0, z: 0, rx: 25, ry: 3, rz: 9.5, tint: 0.96 },
-      { x: -16, y: 0.6, z: 1.8, rx: 10, ry: 2.4, rz: 6.4, tint: 1.02 },
-      { x: 15, y: -0.7, z: -1.6, rx: 9.6, ry: 2.2, rz: 6, tint: 0.92 },
-      { x: 4, y: 1.2, z: 2.2, rx: 8.4, ry: 2, rz: 5.4, tint: 1.04 }
-    ]
-  }
-}
 
 // Haze cross-fade window, metres of approach: 0 at 880, fully solid by 620.
 const HAZE_OFF = 880
 const HAZE_ON = 620
 
+/**
+ * Hazard clouds as soft billboard banks.
+ *
+ * One InstancedMesh, one draw call for every cloud in the sky: each puff is a
+ * camera-facing quad sampling one tile of the four-puff atlas, tinted by its
+ * height inside the parent cloud. Sizes are authored at 2.5-3.5x the old lobes
+ * so a bank reads larger than the balloon, and the hitbox is an ellipsoid with
+ * a narrow core, so the wispy shell envelops the player without ever acting
+ * like a wall.
+ */
+const ARCHETYPES: Record<ObstacleKind, Archetype> = {
+  // Broad billowing bank: flat base, shoulders, rising domes, trailing wisps.
+  thermal: {
+    spread: [46, 17, 22],
+    core: 0.55,
+    base: '#cbd5e1',
+    top: '#fffbeb',
+    capacity: 8,
+    tiles: [0, 0, 2, 0, 0, 2, 0, 3],
+    puffs: [
+      { x: -30, y: -6, z: 2, rx: 15, ry: 7 },
+      { x: -12, y: -7, z: -1, rx: 17, ry: 8 },
+      { x: 8, y: -6.5, z: 1, rx: 17, ry: 8 },
+      { x: 28, y: -7, z: -2, rx: 14, ry: 7 },
+      { x: -26, y: 1, z: -2, rx: 15, ry: 10 },
+      { x: -7, y: 2, z: 3, rx: 18, ry: 12 },
+      { x: 13, y: 1.5, z: -3, rx: 17, ry: 11 },
+      { x: 31, y: 0, z: 2, rx: 12, ry: 9 },
+      { x: -17, y: 9, z: 0, rx: 12, ry: 10 },
+      { x: 2, y: 12, z: 1, rx: 14, ry: 11 },
+      { x: 19, y: 8, z: -2, rx: 11, ry: 9 },
+      { x: -6, y: 15, z: -1, rx: 8, ry: 7 },
+      { x: 10, y: 14, z: 2, rx: 7, ry: 6 },
+      { x: -36, y: -1, z: 0, rx: 10, ry: 6 },
+      { x: 37, y: -2, z: 1, rx: 9, ry: 6 }
+    ]
+  },
+  // Sweeping shelf: long layered ellipsoids, thin height, wispy tails.
+  stratus: {
+    spread: [68, 9, 26],
+    core: 0.6,
+    base: '#dbeafe',
+    top: '#ffffff',
+    capacity: 8,
+    tiles: [1, 1, 1, 1, 3, 1, 1, 3],
+    puffs: [
+      { x: -52, y: -1, z: 4, rx: 20, ry: 5 },
+      { x: -32, y: 0.5, z: -3, rx: 22, ry: 6 },
+      { x: -12, y: -1.5, z: 2, rx: 24, ry: 6.5 },
+      { x: 9, y: 0, z: -4, rx: 24, ry: 6 },
+      { x: 30, y: 1, z: 3, rx: 22, ry: 5.5 },
+      { x: 50, y: -0.5, z: -2, rx: 19, ry: 5 },
+      { x: -44, y: 3.5, z: -1, rx: 16, ry: 4 },
+      { x: -22, y: 4, z: 4, rx: 18, ry: 4.5 },
+      { x: 0, y: 3, z: -2, rx: 18, ry: 4.2 },
+      { x: 22, y: 3.8, z: 1, rx: 16, ry: 4 },
+      { x: 42, y: 2.6, z: -3, rx: 14, ry: 3.6 },
+      { x: -60, y: -0.6, z: 0, rx: 12, ry: 3.4 },
+      { x: 60, y: 0.2, z: 1, rx: 12, ry: 3.2 },
+      { x: -6, y: -3.5, z: 0, rx: 20, ry: 3.4 },
+      { x: 20, y: -4, z: 2, rx: 16, ry: 3 },
+      { x: -30, y: -3.8, z: -2, rx: 14, ry: 2.8 }
+    ]
+  },
+  // Anvil: dark wide base, thick rising body, broad flaring top.
+  cumulonimbus: {
+    spread: [46, 62, 30],
+    core: 0.42,
+    base: '#334155',
+    top: '#e2e8f0',
+    capacity: 8,
+    tiles: [2, 2, 0, 2, 0, 2, 1, 1],
+    puffs: [
+      { x: -24, y: -50, z: 2, rx: 20, ry: 9 },
+      { x: 0, y: -52, z: -3, rx: 24, ry: 10 },
+      { x: 24, y: -50, z: 3, rx: 19, ry: 9 },
+      { x: -10, y: -44, z: 4, rx: 18, ry: 10 },
+      { x: 12, y: -45, z: -4, rx: 17, ry: 10 },
+      { x: -14, y: -28, z: 0, rx: 19, ry: 14 },
+      { x: 10, y: -26, z: 2, rx: 18, ry: 14 },
+      { x: -4, y: -8, z: -2, rx: 21, ry: 16 },
+      { x: 8, y: 8, z: 1, rx: 18, ry: 14 },
+      { x: -12, y: 12, z: -1, rx: 15, ry: 12 },
+      { x: 0, y: 22, z: 0, rx: 18, ry: 12 },
+      { x: -30, y: 44, z: -1, rx: 24, ry: 8 },
+      { x: 0, y: 47, z: 1, rx: 30, ry: 9 },
+      { x: 34, y: 44, z: -2, rx: 22, ry: 8 },
+      { x: -14, y: 52, z: 2, rx: 20, ry: 7 },
+      { x: 18, y: 53, z: -1, rx: 20, ry: 7 },
+      { x: 0, y: 58, z: 0, rx: 16, ry: 6 },
+      { x: 40, y: 50, z: 3, rx: 16, ry: 5 },
+      { x: -36, y: 51, z: -3, rx: 15, ry: 5 },
+      { x: 6, y: 38, z: 4, rx: 20, ry: 8 }
+    ]
+  },
+  // Crosswind ribbons: elongated, diagonal, silver.
+  shear: {
+    spread: [58, 10, 18],
+    core: 0.6,
+    base: '#cbd5e1',
+    top: '#e2e8f0',
+    capacity: 8,
+    tiles: [3, 3, 1, 3, 3, 1, 3, 1],
+    puffs: [
+      { x: -44, y: 4, z: 0, rx: 22, ry: 4 },
+      { x: -26, y: 5, z: 2, rx: 24, ry: 4 },
+      { x: -6, y: 4, z: -2, rx: 26, ry: 4.5 },
+      { x: 14, y: 3, z: 1, rx: 26, ry: 4.5 },
+      { x: 34, y: 2, z: -1, rx: 24, ry: 4 },
+      { x: 52, y: 1, z: 2, rx: 20, ry: 3.6 },
+      { x: -36, y: -3, z: -3, rx: 18, ry: 3 },
+      { x: -12, y: -4, z: 3, rx: 20, ry: 3.2 },
+      { x: 12, y: -4.5, z: 0, rx: 18, ry: 3 },
+      { x: 34, y: -5, z: -2, rx: 16, ry: 2.8 },
+      { x: 0, y: 8.5, z: 1, rx: 20, ry: 2.6 },
+      { x: 26, y: 8, z: -1, rx: 16, ry: 2.4 }
+    ]
+  }
+}
+
 const VERTEX = /* glsl */ `
-attribute vec3 cloudTint;
-attribute float aFade;
-varying vec3 vTint;
+attribute vec3 iBase;
+attribute vec3 iTop;
+attribute float iInner;
+attribute float iTile;
+attribute float iSpin;
+attribute float iAlpha;
+attribute float iFlash;
+attribute float iFade;
+
+varying vec2 vUv;
+varying vec3 vBase;
+varying vec3 vTop;
+varying float vInner;
+varying float vAlpha;
+varying float vFlash;
 varying float vFade;
-varying vec3 vWorld;
-varying vec3 vNormalW;
+varying float vUp;
+varying float vDepth;
 
 void main() {
-  vFade = aFade;
-  vec4 world = modelMatrix * instanceMatrix * vec4(position, 1.0);
-  vWorld = world.xyz;
-  vNormalW = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * normal);
-  #ifdef USE_INSTANCING_COLOR
-    vTint = cloudTint * instanceColor;
-  #else
-    vTint = cloudTint;
-  #endif
-  gl_Position = projectionMatrix * viewMatrix * world;
+  // Billboard in view space: the instance matrix carries position and size,
+  // the quad is rebuilt around the view-space centre so it always faces the
+  // camera without a per-instance lookAt on the CPU.
+  vec4 centre = instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0);
+  vec4 mv = viewMatrix * modelMatrix * centre;
+
+  float sx = length(instanceMatrix[0].xyz);
+  float sy = length(instanceMatrix[1].xyz);
+
+  float c = cos(iSpin);
+  float s = sin(iSpin);
+  vec2 corner = position.xy * 2.0;
+  vec2 spun = vec2(c * corner.x - s * corner.y, s * corner.x + c * corner.y);
+
+  mv.xy += spun * vec2(sx, sy);
+  vDepth = -mv.z;
+
+  // 2x2 atlas: tile 0 is the canvas top-left, so the V offset is flipped.
+  vec2 uv = position.xy + 0.5;
+  float col = mod(iTile, 2.0);
+  float row = floor(iTile * 0.5);
+  vUv = uv * 0.5 + vec2(col, 1.0 - row) * 0.5;
+
+  vBase = iBase;
+  vTop = iTop;
+  vInner = iInner;
+  vAlpha = iAlpha;
+  vFlash = iFlash;
+  vFade = iFade;
+  vUp = spun.y;
+
+  gl_Position = projectionMatrix * mv;
 }
 `
 
 const FRAGMENT = /* glsl */ `
-uniform vec3 uSunDir;
-uniform vec3 uSky;
-uniform vec3 uRim;
+uniform sampler2D uAtlas;
 uniform vec3 uFog;
-uniform float uBelly;
-uniform float uFlash;
+uniform float uFogDensity;
+uniform float uNearFade;
 uniform float uStorm;
 
-varying vec3 vTint;
+varying vec2 vUv;
+varying vec3 vBase;
+varying vec3 vTop;
+varying float vInner;
+varying float vAlpha;
+varying float vFlash;
 varying float vFade;
-varying vec3 vWorld;
-varying vec3 vNormalW;
+varying float vUp;
+varying float vDepth;
 
 void main() {
-  vec3 normal = normalize(vNormalW);
-  vec3 view = normalize(cameraPosition - vWorld);
+  float alpha = texture2D(uAtlas, vUv).a * vAlpha * vFade;
+  // Near-camera dissolve: flying into the bank clears the puffs around the lens
+  // instead of clipping a billboard across it. The mist overlay takes over.
+  alpha *= smoothstep(uNearFade, uNearFade * 3.0, vDepth);
+  if (alpha < 0.004) discard;
 
-  // Half-lambert wrap: no hard terminator, so the shaded side stays luminous
-  // instead of reading as clay. Sky bounce tints undersides periwinkle.
-  float wrap = dot(normal, uSunDir) * 0.5 + 0.5;
-  float hemi = normal.y * 0.5 + 0.5;
+  // Vertical position inside the parent cloud drives the tint; each sprite is
+  // lifted a little further by its own upper half, so every puff is lit from
+  // above. Warm cream crowns, cool sky-blue bellies, slate storm bases.
+  float lit = clamp(vInner * 0.72 + (vUp * 0.5 + 0.5) * 0.28, 0.0, 1.0);
+  vec3 color = mix(vBase, vTop, smoothstep(0.04, 0.92, lit));
+  color *= mix(0.9, 1.06, vUp * 0.5 + 0.5);
 
-  vec3 base = vTint * mix(uBelly, 1.0, smoothstep(0.12, 0.9, hemi));
-  vec3 color = base * mix(0.82, 1.12, wrap);
-  color = mix(color, color * uSky, 0.3 * (1.0 - hemi));
+  // Lightning: an internal cool-white glow, additive so the telegraph reads
+  // through the whole volume instead of lighting one puff.
+  color += vec3(0.88, 0.95, 1.0) * vFlash;
 
-  // Silver lining: soft scatter that only shows against the sky.
-  float rim = pow(1.0 - max(dot(normal, view), 0.0), 2.6);
-  color += uRim * rim * (0.22 + 0.55 * wrap);
+  float haze = 1.0 - exp(-pow(vDepth * uFogDensity, 2.0));
+  color = mix(color, uFog, clamp(haze, 0.0, 0.85));
+  color = mix(color, color * 0.88 + vec3(0.012, 0.02, 0.03), uStorm);
 
-  float distance = length(vWorld - cameraPosition);
-  float haze = 1.0 - exp(-pow(distance * 0.00052, 2.0));
-  color = mix(color, uFog, clamp(haze, 0.0, 0.7));
-
-  color += uFlash * vec3(0.92, 0.97, 1.0);
-  color = mix(color, color * 0.7 + uSky * 0.08, uStorm * 0.5);
-  // Clouds spawn 760 m ahead, which was close enough to watch one blink into
-  // existence. Cross-fading out of the fog colour over the first few hundred
-  // metres of approach makes them condense instead of pop.
-  color = mix(uFog, color, vFade);
-
-  gl_FragColor = vec4(clamp(color, 0.0, 1.6), 1.0);
+  gl_FragColor = vec4(color, alpha);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }
 `
 
+/** Per-frame atmosphere the puff shader needs, all scalars. */
+export interface CloudView {
+  /** Lightning flash level, 0..1. */
+  flash: number
+  /** Fog colour as a hex number. */
+  fogColor: number
+  /** Fog density, per metre. */
+  fogDensity: number
+  /** Storm grading, 0..1, pulls the palette into slate. */
+  storm: number
+  /** 0..1 lightning telegraph glow on the tower the bolt will leave from. */
+  charge: number
+}
+
 interface KindPool {
   kind: ObstacleKind
-  mesh: InstancedMesh
-  material: ShaderMaterial
   capacity: number
   free: number[]
-  fade: InstancedBufferAttribute
-}
-
-/**
- * Icosphere with deterministic organic displacement, welded, plus a baked
- * crown-to-belly tint in `cloudTint`.
- */
-function createLobe(source: IcosahedronGeometry): BufferGeometry {
-  const geometry = mergeVertices(source.clone())
-  const position = geometry.getAttribute('position') as BufferAttribute
-  const tints = new Float32Array(position.count * 3)
-
-  for (let index = 0; index < position.count; index += 1) {
-    const x = position.getX(index)
-    const y = position.getY(index)
-    const z = position.getZ(index)
-    const bump =
-      1 +
-      0.13 * Math.sin(3.1 * x + 2.3 * y) +
-      0.07 * Math.sin(4.7 * z + 1.3 * x) +
-      0.05 * Math.cos(5.9 * y - 2.1 * z)
-    position.setXYZ(index, x * bump, y * bump * 0.95, z * bump * 0.97)
-
-    const crown = Math.min(1, Math.max(0, y * 0.5 + 0.5))
-    tints[index * 3] = 0.74 + 0.26 * crown
-    tints[index * 3 + 1] = 0.8 + 0.2 * crown
-    tints[index * 3 + 2] = 0.9 + 0.1 * crown
-  }
-
-  position.needsUpdate = true
-  geometry.deleteAttribute('uv')
-  geometry.setAttribute('cloudTint', new BufferAttribute(tints, 3))
-  geometry.computeVertexNormals()
-  return geometry
-}
-
-/**
- * One merged geometry per archetype: every blueprint puff is one transformed,
- * tinted copy of a single 80-triangle lobe. No per-instance randomness, so the
- * silhouette is exactly the authored one at every spawn.
- */
-function buildArchetype(archetype: Archetype): BufferGeometry {
-  const base = createLobe(new IcosahedronGeometry(1, 1))
-  const lobes: BufferGeometry[] = []
-  const matrix = new Matrix4()
-  const offset = new Vector3()
-  const scale = new Vector3()
-  const spin = new Quaternion()
-  const tint = new Color()
-
-  for (const puff of archetype.puffs) {
-    offset.set(puff.x, puff.y, puff.z)
-    scale.set(puff.rx, puff.ry, puff.rz)
-    spin.setFromAxisAngle(new Vector3(0, 1, 0), puff.x * 0.05 + puff.z * 0.03)
-    matrix.compose(offset, spin, scale)
-
-    const copy = base.clone()
-    copy.applyMatrix4(matrix)
-    tint.setScalar(puff.tint)
-    const attribute = copy.getAttribute('cloudTint') as BufferAttribute
-    for (let index = 0; index < attribute.count; index += 1) {
-      attribute.setXYZ(index, attribute.getX(index) * tint.r, attribute.getY(index) * tint.g, attribute.getZ(index) * tint.b)
-    }
-    lobes.push(copy)
-  }
-
-  const merged = mergeGeometries(lobes, false) ?? base
-  merged.computeBoundingSphere()
-  for (const lobe of lobes) if (lobe !== merged) lobe.dispose()
-  base.dispose()
-  return merged
+  /** Index of this kind's first slot in the flat entry list. */
+  first: number
 }
 
 export class ObstacleCloudPool {
   readonly group = new Group()
   readonly active: Obstacle[] = []
 
-  private readonly pools: KindPool[]
+  private readonly mesh: InstancedMesh
+  private readonly material: ShaderMaterial
   private readonly entries: Obstacle[] = []
-  private readonly matrix = new Matrix4()
-  private readonly quaternion = new Quaternion()
-  private readonly euler = new Euler()
-  private readonly scale = new Vector3()
-  private readonly tint = new Color()
+  private readonly pools: KindPool[] = []
+  private readonly matrices: Float32Array
+  private readonly iBase: Float32Array
+  private readonly iTop: Float32Array
+  private readonly iInner: Float32Array
+  private readonly iTile: Float32Array
+  private readonly iSpin: Float32Array
+  private readonly iAlpha: Float32Array
+  private readonly iFlash: Float32Array
+  private readonly iFade: Float32Array
+  private readonly flashAttribute: InstancedBufferAttribute
+  private readonly fadeAttribute: InstancedBufferAttribute
+  private readonly baseColor = new Color()
+  private readonly topColor = new Color()
 
   constructor(_tier: GraphicsTier) {
-    this.pools = (Object.keys(ARCHETYPES) as ObstacleKind[]).map(kind => {
-      const archetype = ARCHETYPES[kind]
-      const geometry = buildArchetype(archetype)
-      const material = new ShaderMaterial({
-        vertexShader: VERTEX,
-        fragmentShader: FRAGMENT,
-        uniforms: {
-          uSunDir: { value: SUN_DIRECTION },
-          uSky: { value: SKY_TINT },
-          uRim: { value: new Color('#fff1d6') },
-          uFog: { value: new Color('#cbd8e4') },
-          uBelly: { value: archetype.belly },
-          uFlash: { value: 0 },
-          uStorm: { value: 0 }
-        }
-      })
-      const fade = new InstancedBufferAttribute(new Float32Array(archetype.capacity), 1)
-      geometry.setAttribute('aFade', fade)
-      const mesh = new InstancedMesh(geometry, material, archetype.capacity)
-      mesh.name = `hazard-cloud-${kind}`
-      mesh.frustumCulled = false
-      mesh.count = archetype.capacity
-      this.clearMesh(mesh, archetype.capacity)
-      this.group.add(mesh)
+    const kinds = Object.keys(ARCHETYPES) as ObstacleKind[]
+    const total = kinds.reduce((sum, kind) => sum + ARCHETYPES[kind].capacity, 0)
+    const puffs = total * MAX_PUFFS
 
-      const free: number[] = []
-      for (let slot = archetype.capacity - 1; slot >= 0; slot -= 1) free.push(slot)
-      return { kind, mesh, material, capacity: archetype.capacity, free, fade }
+    this.iBase = new Float32Array(puffs * 3)
+    this.iTop = new Float32Array(puffs * 3)
+    this.iInner = new Float32Array(puffs)
+    this.iTile = new Float32Array(puffs)
+    this.iSpin = new Float32Array(puffs)
+    this.iAlpha = new Float32Array(puffs)
+    this.iFlash = new Float32Array(puffs)
+    this.iFade = new Float32Array(puffs)
+
+    const geometry = new PlaneGeometry(1, 1)
+    const attribute = (data: Float32Array, size: number): InstancedBufferAttribute => {
+      const buffer = new InstancedBufferAttribute(data, size)
+      buffer.setUsage(DynamicDrawUsage)
+      return buffer
+    }
+    geometry.setAttribute('iBase', attribute(this.iBase, 3))
+    geometry.setAttribute('iTop', attribute(this.iTop, 3))
+    geometry.setAttribute('iInner', attribute(this.iInner, 1))
+    geometry.setAttribute('iTile', attribute(this.iTile, 1))
+    geometry.setAttribute('iSpin', attribute(this.iSpin, 1))
+    geometry.setAttribute('iAlpha', attribute(this.iAlpha, 1))
+    this.flashAttribute = attribute(this.iFlash, 1)
+    geometry.setAttribute('iFlash', this.flashAttribute)
+    this.fadeAttribute = attribute(this.iFade, 1)
+    geometry.setAttribute('iFade', this.fadeAttribute)
+
+    this.material = new ShaderMaterial({
+      vertexShader: VERTEX,
+      fragmentShader: FRAGMENT,
+      transparent: true,
+      depthWrite: false,
+      uniforms: {
+        uAtlas: { value: createPuffAtlas() },
+        uFog: { value: new Color('#cbd8e4') },
+        uFogDensity: { value: 0.00022 },
+        uNearFade: { value: 16 },
+        uStorm: { value: 0 }
+      }
     })
 
-    for (const pool of this.pools) {
-      for (let slot = 0; slot < pool.capacity; slot += 1) {
+    this.mesh = new InstancedMesh(geometry, this.material, puffs)
+    this.mesh.name = 'hazard-clouds'
+    this.mesh.frustumCulled = false
+    this.mesh.count = puffs
+    this.group.add(this.mesh)
+    // The instance matrix buffer is written directly: no per-frame copy.
+    this.matrices = this.mesh.instanceMatrix.array as Float32Array
+
+    let first = 0
+    let index = 0
+    for (const kind of kinds) {
+      const archetype = ARCHETYPES[kind]
+      const free: number[] = []
+      for (let slot = archetype.capacity - 1; slot >= 0; slot -= 1) free.push(slot)
+      this.pools.push({ kind, capacity: archetype.capacity, free, first })
+      for (let slot = 0; slot < archetype.capacity; slot += 1) {
         this.entries.push({
-          kind: pool.kind,
-          pool,
+          kind,
           cloud: new Group(),
           position: new Vector3(),
-          radius: 10,
-          hit: false,
+          halfExtent: new Vector3(1, 1, 1),
+          core: archetype.core,
+          used: false,
+          damaged: false,
+          near: false,
+          depth: 0,
+          inside: false,
+          charge: 0,
           active: false,
           slot,
+          poolIndex: this.pools.length - 1,
+          base: index * MAX_PUFFS,
           yaw: 0,
           size: 1,
-          fade: 0
+          fade: 0,
+          puffs: []
         })
+        index += 1
       }
+      first += archetype.capacity
     }
   }
 
-  update(
-    camera: Camera,
-    elapsed: number,
-    _delta: number,
-    flash = 0,
-    fogColor = -1,
-    storm = 0
-  ): void {
+  /**
+   * Advances every live cloud and uploads the billboard transforms.
+   *
+   * `charge` is the 0..1 lightning telegraph: it lights the nearest storm tower
+   * from the inside for the 1.5 s before the bolt lands.
+   */
+  update(camera: Camera, view: CloudView): void {
     this.active.length = 0
-    const darkness = Math.min(1, Math.max(0, storm))
-    const pulse = Math.max(0, 0.5 + 0.5 * Math.sin(elapsed * 7.3)) * 0.22 * darkness
-    for (const pool of this.pools) {
-      const telegraph = pool.kind === 'cumulonimbus' ? pulse : 0
-      pool.material.uniforms.uFlash.value = flash * 0.5 + telegraph
-      pool.material.uniforms.uStorm.value = darkness * 0.6
-      if (fogColor >= 0) (pool.material.uniforms.uFog.value as Color).setHex(fogColor)
+    const uniforms = this.material.uniforms
+    uniforms.uStorm.value = Math.min(1, Math.max(0, view.storm)) * 0.45
+    uniforms.uFogDensity.value = view.fogDensity
+    if (view.fogColor >= 0) (uniforms.uFog.value as Color).setHex(view.fogColor)
+
+    // The bolt always drops out of the nearest tower ahead, so that is the one
+    // that has to glow during the telegraph.
+    let charging: Obstacle | null = null
+    let chargingAhead = Infinity
+    for (const entry of this.entries) {
+      if (!entry.active || entry.kind !== 'cumulonimbus') continue
+      const ahead = camera.position.z - (entry.cloud.position.z + this.group.position.z)
+      if (ahead < chargingAhead) {
+        chargingAhead = ahead
+        charging = entry
+      }
     }
+
+    let matricesDirty = false
+    let fadeDirty = false
+    let flashDirty = false
 
     for (const entry of this.entries) {
       if (!entry.active) continue
-      entry.position.copy(entry.cloud.position)
+      this.active.push(entry)
+
       // Distance ahead of the balloon decides the haze cross-fade.
       const ahead = camera.position.z - (entry.cloud.position.z + this.group.position.z)
       const fade = 1 - Math.min(1, Math.max(0, (ahead - HAZE_ON) / (HAZE_OFF - HAZE_ON)))
-      if (Math.abs(fade - entry.fade) > 0.004) {
-        entry.fade = fade
-        entry.pool.fade.array[entry.slot] = fade
-        entry.pool.fade.needsUpdate = true
+      const fadeChanged = Math.abs(fade - entry.fade) > 0.004
+      if (fadeChanged) entry.fade = fade
+
+      const glow = entry === charging ? view.charge * 0.6 + view.flash * 0.3 : view.flash * 0.22
+      const glowChanged = Math.abs(glow - entry.charge) > 0.004
+      if (glowChanged) entry.charge = glow
+
+      const x = entry.cloud.position.x
+      const y = entry.cloud.position.y
+      const z = entry.cloud.position.z
+      for (let i = 0; i < entry.puffs.length; i += 1) {
+        const puff = entry.puffs[i]
+        const instance = entry.base + i
+        const offset = instance * 16
+        this.matrices[offset + 12] = x + puff.x
+        this.matrices[offset + 13] = y + puff.y
+        this.matrices[offset + 14] = z + puff.z
+        if (fadeChanged) this.iFade[instance] = fade
+        if (glowChanged) this.iFlash[instance] = glow
       }
-      this.active.push(entry)
-      this.writeMatrix(entry)
+      matricesDirty = true
+      if (fadeChanged) fadeDirty = true
+      if (glowChanged) flashDirty = true
     }
 
-    for (const pool of this.pools) {
-      pool.mesh.instanceMatrix.needsUpdate = true
-      if (pool.mesh.instanceColor !== null) pool.mesh.instanceColor.needsUpdate = true
-    }
+    if (matricesDirty) this.mesh.instanceMatrix.needsUpdate = true
+    if (fadeDirty) this.fadeAttribute.needsUpdate = true
+    if (flashDirty) this.flashAttribute.needsUpdate = true
   }
 
-  spawn(kind: ObstacleKind, x: number, y: number, z: number, weather: WeatherParams, scale = 1): Obstacle | null {
+  spawn(
+    kind: ObstacleKind,
+    x: number,
+    y: number,
+    z: number,
+    weather: WeatherParams,
+    scale = 1
+  ): Obstacle | null {
     const pool = this.pools.find(candidate => candidate.kind === kind)
     if (pool === undefined || pool.free.length === 0) return null
     const slot = pool.free.pop() as number
-    const entry = this.entries.find(candidate => candidate.pool === pool && candidate.slot === slot)
-    if (entry === undefined) return null
-
+    const entry = this.entries[pool.first + slot]
     const archetype = ARCHETYPES[kind]
+
     entry.active = true
-    entry.hit = false
-    entry.radius = archetype.radius * HITBOX_SHRINK
+    entry.used = false
+    entry.damaged = false
+    entry.near = false
+    entry.depth = 0
+    entry.inside = false
+    entry.charge = 0
     entry.yaw = Math.random() * Math.PI * 2
     entry.size = (0.9 + Math.random() * 0.2) * Math.min(scale, 1.4)
+    entry.halfExtent.set(archetype.spread[0], archetype.spread[1], archetype.spread[2]).multiplyScalar(entry.size * HITBOX_SHRINK)
     entry.cloud.position.set(x, y, z)
     entry.position.set(x, y, z)
-    this.writeMatrix(entry)
 
-    // Weather grading: storms pull the cluster into slate, dust warms it.
-    const dark = 1 - weather.skyDarkness * 0.55
-    this.tint.set(archetype.top).multiplyScalar(dark)
-    if (weather.dust > 0.2) this.tint.lerp(DUST_TINT, weather.dust * 0.4)
-    if (weather.skyDarkness > 0.3) this.tint.lerp(STORM_TINT, (weather.skyDarkness - 0.3) / 0.7 * 0.62)
-    pool.mesh.setColorAt(slot, this.tint)
-    if (pool.mesh.instanceColor !== null) pool.mesh.instanceColor.needsUpdate = true
-    entry.fade = 0
-    pool.fade.array[slot] = 0
-    pool.fade.needsUpdate = true
+    // Weather grading: storms pull the bank into slate, dust warms it.
+    const dark = 1 - weather.skyDarkness * 0.45
+    this.baseColor.set(archetype.base).multiplyScalar(dark)
+    this.topColor.set(archetype.top).multiplyScalar(dark)
+    if (weather.dust > 0.2) {
+      this.baseColor.lerp(DUST_TINT, weather.dust * 0.4)
+      this.topColor.lerp(DUST_TINT, weather.dust * 0.28)
+    }
+    if (weather.skyDarkness > 0.3) {
+      this.baseColor.lerp(STORM_TINT, ((weather.skyDarkness - 0.3) / 0.7) * 0.5)
+    }
 
+    const cos = Math.cos(entry.yaw)
+    const sin = Math.sin(entry.yaw)
+    const puffs = archetype.puffs
+    let minY = Infinity
+    let maxY = -Infinity
+    for (const puff of puffs) {
+      minY = Math.min(minY, puff.y)
+      maxY = Math.max(maxY, puff.y)
+    }
+    const span = Math.max(1, maxY - minY)
+
+    entry.puffs.length = 0
+    for (let i = 0; i < puffs.length && i < MAX_PUFFS; i += 1) {
+      const puff = puffs[i]
+      const spin = Math.random() * Math.PI * 2
+      const jitter = 0.92 + Math.random() * 0.16
+      entry.puffs.push({
+        x: (puff.x * cos - puff.z * sin) * entry.size,
+        y: puff.y * entry.size,
+        z: (puff.x * sin + puff.z * cos) * entry.size,
+        sx: puff.rx * entry.size * jitter,
+        sy: puff.ry * entry.size * jitter
+      })
+
+      const instance = entry.base + i
+      this.writeInstanceBase(instance, entry.puffs[i].sx, entry.puffs[i].sy)
+      this.iInner[instance] = (puff.y - minY) / span
+      this.iTile[instance] = archetype.tiles[i % archetype.tiles.length]
+      this.iSpin[instance] = spin
+      this.iAlpha[instance] = PUFF_ALPHA * (0.85 + Math.random() * 0.3)
+      this.iBase[instance * 3] = this.baseColor.r
+      this.iBase[instance * 3 + 1] = this.baseColor.g
+      this.iBase[instance * 3 + 2] = this.baseColor.b
+      this.iTop[instance * 3] = this.topColor.r
+      this.iTop[instance * 3 + 1] = this.topColor.g
+      this.iTop[instance * 3 + 2] = this.topColor.b
+      this.iFlash[instance] = 0
+      this.iFade[instance] = 0
+    }
+    for (let i = puffs.length; i < MAX_PUFFS; i += 1) this.zeroInstance(entry.base + i)
+
+    this.mesh.instanceMatrix.needsUpdate = true
+    this.geometryAttributes()
     return entry
   }
 
   release(entry: Obstacle): void {
     if (!entry.active) return
     entry.active = false
-    entry.hit = false
-    entry.cloud.position.y = -9000
-    entry.pool.mesh.setMatrixAt(entry.slot, this.matrix.makeScale(0, 0, 0))
-    entry.pool.mesh.instanceMatrix.needsUpdate = true
-    entry.pool.free.push(entry.slot)
-    entry.position.set(0, -9000, 0)
+    entry.used = false
+    entry.damaged = false
+    entry.near = false
+    entry.depth = 0
+    entry.inside = false
+    entry.charge = 0
+    for (let i = 0; i < MAX_PUFFS; i += 1) this.zeroInstance(entry.base + i)
+    entry.cloud.position.y = DESPAWN_Y
+    entry.position.set(0, DESPAWN_Y, 0)
+    this.pools[entry.poolIndex].free.push(entry.slot)
+    this.mesh.instanceMatrix.needsUpdate = true
   }
 
   clear(): void {
     for (const entry of this.entries) this.release(entry)
     this.active.length = 0
-  }
-
-  private writeMatrix(entry: Obstacle): void {
-    this.euler.set(0, entry.yaw, 0)
-    this.quaternion.setFromEuler(this.euler)
-    this.scale.setScalar(entry.size)
-    this.matrix.compose(entry.cloud.position, this.quaternion, this.scale)
-    entry.pool.mesh.setMatrixAt(entry.slot, this.matrix)
-  }
-
-  private clearMesh(mesh: InstancedMesh, capacity: number): void {
-    this.matrix.makeScale(0, 0, 0)
-    this.tint.setRGB(1, 1, 1)
-    for (let slot = 0; slot < capacity; slot += 1) {
-      mesh.setMatrixAt(slot, this.matrix)
-      mesh.setColorAt(slot, this.tint)
-    }
-    mesh.instanceMatrix.needsUpdate = true
-    if (mesh.instanceColor !== null) mesh.instanceColor.needsUpdate = true
   }
 
   /**
@@ -491,7 +637,7 @@ export class ObstacleCloudPool {
       if (ahead < 60) continue
       if (ahead > best) continue
       best = ahead
-      const baseY = entry.cloud.position.y - 30 * entry.size
+      const baseY = entry.cloud.position.y - entry.halfExtent.y * 0.95
       out.set(worldX, baseY, worldZ)
       found = true
     }
@@ -499,11 +645,39 @@ export class ObstacleCloudPool {
   }
 
   dispose(): void {
-    for (const pool of this.pools) {
-      pool.mesh.geometry.dispose()
-      pool.material.dispose()
-      pool.mesh.dispose()
-    }
+    this.mesh.geometry.dispose()
+    this.material.dispose()
+    this.mesh.dispose()
     this.group.removeFromParent()
+  }
+
+  /** Position and billboard size are the only matrix terms the shader reads. */
+  private writeInstanceBase(instance: number, sx: number, sy: number): void {
+    const offset = instance * 16
+    this.matrices.fill(0, offset, offset + 16)
+    this.matrices[offset] = sx
+    this.matrices[offset + 5] = sy
+    this.matrices[offset + 10] = 1
+    this.matrices[offset + 15] = 1
+  }
+
+  private zeroInstance(instance: number): void {
+    const offset = instance * 16
+    this.matrices.fill(0, offset, offset + 16)
+    this.iAlpha[instance] = 0
+    this.iFlash[instance] = 0
+    this.iFade[instance] = 0
+  }
+
+  private geometryAttributes(): void {
+    const attributes = this.mesh.geometry.attributes
+    attributes.iBase.needsUpdate = true
+    attributes.iTop.needsUpdate = true
+    attributes.iInner.needsUpdate = true
+    attributes.iTile.needsUpdate = true
+    attributes.iSpin.needsUpdate = true
+    attributes.iAlpha.needsUpdate = true
+    this.flashAttribute.needsUpdate = true
+    this.fadeAttribute.needsUpdate = true
   }
 }

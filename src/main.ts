@@ -20,6 +20,7 @@ import { ALTITUDE_MAX, BAND_HIGH_AT, BAND_MID_AT, BalloonController } from './ga
 import { BalloonMesh } from './gameplay/BalloonMesh'
 import { Controls } from './gameplay/Controls'
 import { ObstacleCloudPool } from './gameplay/ObstacleCloudPool'
+import { MistOverlay } from './ui/MistOverlay'
 import { WaveSpawner } from './gameplay/WaveSpawner'
 import { HudOverlay } from './ui/HudOverlay'
 import { PauseModal } from './ui/PauseModal'
@@ -50,11 +51,10 @@ async function boot(): Promise<void> {
   const tier = detectTier()
 
   // Direct-to-canvas rendering only: MSAA in the default framebuffer, ACES tone
-  // mapping. The pixel ratio is capped and then trimmed at runtime: at DPR 3 on
-  // a retina panel a full-screen MSAA frame is ~4x the fill of DPR 1.5, which
-  // was the single biggest cause of the stutter.
+  // mapping, full native device pixel ratio. The adaptive trim below is the only
+  // thing allowed to lower the backing store, and it never climbs back.
   const renderer = new WebGLRenderer({ antialias: true, powerPreference: 'high-performance', alpha: false })
-  let pixelRatio = Math.min(window.devicePixelRatio || 1, tier === 'high' ? 1.5 : 1.25)
+  let pixelRatio = window.devicePixelRatio || 1
   renderer.setPixelRatio(pixelRatio)
   renderer.setSize(window.innerWidth, window.innerHeight)
   renderer.toneMapping = ACESFilmicToneMapping
@@ -133,6 +133,7 @@ async function boot(): Promise<void> {
     flash: () => undefined
   })
 
+  const mist = new MistOverlay(app)
   const hud = new HudOverlay(app)
   const perfBadge = document.createElement('div')
   perfBadge.className = 'perf-badge'
@@ -187,6 +188,7 @@ async function boot(): Promise<void> {
   const restart = (): void => {
     controller.reset()
     spawner.reset()
+    mist.reset()
     elapsed = 0
     currentBiome = blendedBiomeAt(0)
     visibleBiome = currentBiome
@@ -222,6 +224,7 @@ async function boot(): Promise<void> {
   const look = new Vector3()
   const cameraTarget = new Vector3(0, 0, 0)
   const strikeOrigin = new Vector3()
+  let lastTelegraph = 0
   const terrainAtmosphere = {
     sunDirection: SUN_DIRECTION,
     sunColor: new Color('#fff1dd'),
@@ -352,7 +355,24 @@ async function boot(): Promise<void> {
     else precipitation.setStrikeOrigin(null)
     precipitation.update(dt, elapsed, weather.params, camera, renderer.getPixelRatio(), controller.state.speed)
     audio.update(controller.state.speed, controller.state.burner, controller.state.altitude)
-    pool.update(camera, elapsed, dt, flashPulse, weather.params.fogColor, weather.params.skyDarkness)
+    pool.update(camera, {
+      flash: flashPulse,
+      fogColor: weather.params.fogColor,
+      fogDensity: terrainAtmosphere.fogDensity,
+      storm: weather.params.skyDarkness,
+      charge: precipitation.telegraphLevel
+    })
+    mist.set(spawner.interior.depth, spawner.interior.storm)
+    // A bolt that lands on the balloon is the second way a storm can cost an
+    // envelope point. The telegraph already warned the player for 1.5 s.
+    if (precipitation.telegraphLevel === 0 && lastTelegraph > 0) {
+      const bolt = precipitation.strikeTarget
+      const dx = bolt.x - controller.state.lateral
+      const dz = bolt.z - worldZ
+      const dy = bolt.y - controller.state.altitude
+      if (dx * dx + dy * dy + dz * dz < 90 * 90) controller.enterCloud()
+    }
+    lastTelegraph = precipitation.telegraphLevel
 
     hud.update(controller.state.distance, Math.max(controller.state.best, controller.state.distance), controller.state.altitude, dt)
     hud.setMultiplier(controller.state.multiplier)
@@ -483,10 +503,10 @@ function detectTier(): GraphicsTier {
   return coarse || mobile ? 'medium' : 'high'
 }
 
-function applyTier(renderer: WebGLRenderer, tier: GraphicsTier): void {
-  // The tier switch changes scenery density, never the tree count of the frame,
-  // and the resolution cap stays the same so a switch cannot halve the fill.
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, tier === 'high' ? 1.5 : 1.25))
+function applyTier(renderer: WebGLRenderer, _tier: GraphicsTier): void {
+  // The tier switch changes scenery density, never the fill of the frame:
+  // resolution stays at the full native backing store.
+  renderer.setPixelRatio(window.devicePixelRatio || 1)
   renderer.setSize(window.innerWidth, window.innerHeight)
 }
 

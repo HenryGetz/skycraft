@@ -1,5 +1,3 @@
-import { Vector3 } from 'three'
-
 import type { WeatherParams } from '../types'
 import { CORRIDOR, type BalloonController } from './BalloonController'
 import type { Obstacle, ObstacleCloudPool, ObstacleKind } from './ObstacleCloudPool'
@@ -9,7 +7,9 @@ const LANES = [-0.72, 0, 0.72]
 const BASE_WAVE = 340
 const MIN_WAVE = 180
 const SPAWN_Z = -760
-const DESPAWN_Z = 60
+// The chase camera sits 95 m behind the balloon, so a bank is only recycled
+// once it is cleanly behind the lens: flying through never pops a cloud.
+const DESPAWN_Z = 150
 const BANDS = [-150, 0, 150]
 
 export interface WaveHooks {
@@ -23,9 +23,11 @@ export interface WaveHooks {
  * and collisions use shrunk analytic spheres.
  */
 export class WaveSpawner {
+  /** How deep the balloon is inside a bank this frame, 0..1, for the mist wash. */
+  readonly interior = { depth: 0, storm: false }
+
   private nextWaveAt = 240
   private weather: WeatherParams | null = null
-  private readonly balloonPoint = new Vector3()
 
   constructor(
     private readonly pool: ObstacleCloudPool,
@@ -36,6 +38,8 @@ export class WaveSpawner {
   update(dt: number, weather: WeatherParams): void {
     const state = this.controller.state
     this.weather = weather
+    this.interior.depth = 0
+    this.interior.storm = false
     if (state.paused) return
 
     for (const entry of this.pool.active) {
@@ -45,7 +49,7 @@ export class WaveSpawner {
         this.pool.release(entry)
         continue
       }
-      this.checkHit(entry)
+      this.track(entry, dt)
     }
 
     if (state.distance >= this.nextWaveAt) {
@@ -57,6 +61,8 @@ export class WaveSpawner {
 
   reset(): void {
     this.pool.clear()
+    this.interior.depth = 0
+    this.interior.storm = false
     this.nextWaveAt = this.controller.state.distance + 240
   }
 
@@ -75,8 +81,11 @@ export class WaveSpawner {
       // a third of the storm towers so the corridor narrows into real weather.
       if (tower !== null && kind === 'cumulonimbus' && stormBias && Math.random() < 0.34) {
         const side = Math.random() < 0.5 ? -1 : 1
-        this.pool.spawn('cumulonimbus', x + side * tower.radius * 2.2, y + (Math.random() - 0.4) * 40, spawnZ + 60 + Math.random() * 90, weather, 1.12)
-        this.pool.spawn('cumulonimbus', x - side * tower.radius * 1.7, y + (Math.random() - 0.5) * 55, spawnZ + 130 + Math.random() * 90, weather, 1.08)
+        // Overlapping half-widths, so the companions read as one wall instead of
+        // three separate towers.
+        const spacing = tower.halfExtent.x * 0.85
+        this.pool.spawn('cumulonimbus', x + side * spacing, y + (Math.random() - 0.4) * 40, spawnZ + 60 + Math.random() * 90, weather, 1.12)
+        this.pool.spawn('cumulonimbus', x - side * spacing * 0.9, y + (Math.random() - 0.5) * 55, spawnZ + 130 + Math.random() * 90, weather, 1.08)
       }
     }
     // Occasionally block the middle band of the open lane too, leaving the
@@ -88,34 +97,59 @@ export class WaveSpawner {
     }
   }
 
-  private checkHit(entry: Obstacle): void {
+  /**
+   * Pass-through cloud physics.
+   *
+   * The balloon is a point in a soft ellipsoid: there is no push-out, no
+   * velocity reversal and no despawn, so a bank is something you fly *through*.
+   * The shell reports penetration for the mist wash, the core is the only place
+   * that can cost an envelope point, and every per-cloud effect is one-shot.
+   */
+  private track(entry: Obstacle, dt: number): void {
     const state = this.controller.state
-    this.balloonPoint.set(state.lateral, state.altitude, 0)
-    const distance = this.balloonPoint.distanceTo(entry.position)
-    if (entry.hit) return
-    if (distance < entry.radius * 2.6 && distance > entry.radius) {
+    const dx = (state.lateral - entry.position.x) / entry.halfExtent.x
+    const dy = (state.altitude - entry.position.y) / entry.halfExtent.y
+    const dz = -entry.position.z / entry.halfExtent.z
+    const norm = Math.sqrt(dx * dx + dy * dy + dz * dz)
+
+    const inside = norm < 1
+    entry.inside = inside
+    entry.depth = inside ? Math.min(1, 1 - norm) : 0
+
+    if (inside) {
+      if (entry.depth > this.interior.depth) this.interior.depth = entry.depth
+      if (entry.kind === 'cumulonimbus') this.interior.storm = true
+    } else if (!entry.near && norm < 1.9) {
+      entry.near = true
       this.hooks.onNearMiss(entry.kind)
     }
-    if (distance > entry.radius) return
-    entry.hit = true
-    this.hooks.onHit(entry.kind)
-    if (entry.kind === 'cumulonimbus') {
-      // Pass through the volume: no push-out, no velocity reflection, no hop.
-      // The entry itself is the trigger; release it so one cloud fires once.
+
+    if (!entry.used && norm < 0.95) {
+      entry.used = true
+      this.hooks.onHit(entry.kind)
+      if (entry.kind === 'thermal') {
+        this.controller.applyBoost()
+        this.controller.repair()
+      } else if (entry.kind === 'stratus') {
+        this.controller.applyFrost()
+      } else if (entry.kind === 'shear') {
+        this.controller.applyWindPush((Math.random() < 0.5 ? -1 : 1) * (22 + (this.weather?.wind ?? 1) * 6))
+      }
+    }
+
+    if (entry.kind !== 'cumulonimbus') return
+
+    // Choppy storm air: strongest in the middle of the tower, still felt in the
+    // wispy shell around it, and never positional.
+    if (inside) this.controller.buffet(entry.depth, dt)
+    else if (norm < 1.3) this.controller.buffet((1.3 - norm) * 1.2, dt)
+
+    if (!entry.damaged && norm < entry.core) {
+      entry.damaged = true
+      this.hooks.onHit('cumulonimbus')
       this.controller.enterCloud()
       if (Math.random() < 0.75) this.hooks.flash()
-      this.pool.release(entry)
-      return
     }
-    if (entry.kind === 'thermal') {
-      this.controller.applyBoost()
-      this.controller.repair()
-    }
-    if (entry.kind === 'stratus') this.controller.applyFrost()
-    if (entry.kind === 'shear') {
-      this.controller.applyWindPush((Math.random() < 0.5 ? -1 : 1) * (22 + (this.weather?.wind ?? 1) * 6))
-    }
-    this.pool.release(entry)
   }
 }
 

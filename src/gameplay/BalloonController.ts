@@ -109,6 +109,7 @@ export class BalloonController {
   private shake = 0
   private time = 0
   private skimTime = 0
+  private climbedByGust = 0
   private bouncedAt = -Infinity
 
   constructor(
@@ -229,7 +230,9 @@ export class BalloonController {
       state.ice * ICE_WEIGHT -
       (state.frostDebuff > 0 ? 2.5 : 0)
     state.climb = MathUtils.damp(state.climb, climbTarget, CLIMB_INERTIA, dt)
-    state.altitude += state.climb * dt
+    // Storm gusts ride on top of the climb rate and decay on their own, so they
+    // buffet the balloon without ever becoming a second steering axis.
+    state.altitude += (state.climb + this.climbedByGust) * dt
 
     // --- terrain: hard floor and a heavy impact ---------------------------
     const floor = this.terrainFloor()
@@ -298,6 +301,7 @@ export class BalloonController {
     state.frostDebuff = Math.max(0, state.frostDebuff - dt)
     state.boost = Math.max(0, state.boost - dt)
     state.invulnerable = Math.max(0, state.invulnerable - dt)
+    this.climbedByGust = MathUtils.damp(this.climbedByGust, 0, 3.2, dt)
     this.shake = MathUtils.damp(this.shake, weather.lightning * 0.6 + weather.wind * 0.12, 2, dt)
   }
 
@@ -319,16 +323,28 @@ export class BalloonController {
     return this.lateralVelocity
   }
 
+  /**
+   * Storm buffeting. Choppy air, not an impact: random lateral and vertical
+   * velocity that decays through the normal dampers, plus a shake floor. Only
+   * ever called while the balloon is inside a cumulonimbus.
+   */
+  buffet(strength: number, dt: number): void {
+    if (this.state.crashed) return
+    const amount = Math.min(1, Math.max(0, strength))
+    this.lateralVelocity += (Math.random() - 0.5) * amount * 68 * dt
+    this.climbedByGust += (Math.random() - 0.5) * amount * 44 * dt
+    this.shake = Math.max(this.shake, 0.45 + amount * 1.5)
+  }
+
   /** Wind shear cell: a lateral shove damped out over a second. */
   applyWindPush(push: number): void {
     this.lateralVelocity += push
   }
 
   /**
-   * Cumulonimbus penetration. Clouds are volumetric triggers, not solid
-   * colliders: entering one costs an envelope point and kicks the camera, but
-   * leaves position, speed and climb untouched. The first tear smokes and
-   * handles heavily for 500 m; the second pops the envelope.
+   * Cumulonimbus core hit or a lightning strike. Clouds are vapour, never
+   * walls: the balloon keeps its position, speed and climb. The first hit tears
+   * the envelope (smoke, heavy handling for 500 m); the second pops it.
    */
   enterCloud(): void {
     const state = this.state
