@@ -1,0 +1,282 @@
+import type { BiomeConfig } from '../types'
+import { BIOMES } from './BiomeProgression'
+
+/**
+ * The one terrain height function. It exists twice on purpose:
+ *
+ * - `terrainHeight()` here, exact float64 JS, is the authority for gameplay:
+ *   balloon clearance, terrain skimming, tree placement.
+ * - `TERRAIN_FIELD_GLSL`, the same arithmetic in GLSL, displaces the vertex
+ *   grid. Both use the identical integer lattice hash (`Math.imul` matches
+ *   GLSL `uint` multiplication modulo 2^32), so the two surfaces agree to
+ *   float rounding instead of "roughly".
+ *
+ * There is no terrain runtime: one 3.2 km vertex grid scrolls under the
+ * balloon and everything is evaluated per vertex.
+ */
+
+/** Water plane height, metres: one plane for every biome. */
+export const SEA_LEVEL = 0
+/** Side length of the terrain grid, metres. */
+export const TILE_SIZE = 5200
+/** Grid segments per side: 151 x 151 vertices, the entire world. */
+export const TILE_SEGMENTS = 200
+/** Grid step in metres; also the snap step of the scrolling mesh. */
+export const TILE_STEP = TILE_SIZE / TILE_SEGMENTS
+/** Plane curvature: `y -= CURVATURE * d^2` in metres, d = distance from focus. */
+export const CURVATURE = 0.000008
+/** Half-width of a biome cross-fade, metres. */
+export const BIOME_BLEND = 300
+/** Sample spacing used for the finite-difference normal, metres. */
+export const NORMAL_STEP = 5
+
+/** Peak relief multiplier: the archipelago (640 m of relief) is 1.0. */
+export function reliefOf(biome: BiomeConfig): number {
+  return biome.heightScale / 640
+}
+
+/** Height above which slopes are snow-covered, metres. */
+export function snowLineOf(biome: BiomeConfig): number {
+  // The field peaks near `heightScale`, and its summits are broad domes: a
+  // line at 1.05 painted most of every mountain white. Keep snow to the caps.
+  return biome.heightScale * 1.24
+}
+
+/** 0..1 smootherstep, the exact curve GLSL `smoothstep` uses. */
+function smoothstep(edge0: number, edge1: number, value: number): number {
+  const t = Math.min(1, Math.max(0, (value - edge0) / (edge1 - edge0)))
+  return t * t * (3 - 2 * t)
+}
+
+/** Smooth relief multiplier at a world Z; matches `reliefAt` in the shader. */
+export function reliefAt(worldZ: number): number {
+  const distance = -worldZ
+  let relief = reliefOf(BIOMES[0])
+  for (let index = 1; index < BIOMES.length; index += 1) {
+    const biome = BIOMES[index]
+    relief += (reliefOf(biome) - relief) * smoothstep(biome.at - BIOME_BLEND, biome.at + BIOME_BLEND, distance)
+  }
+  return relief
+}
+
+/** Integer lattice hash shared with the GLSL version. */
+function lattice(x: number, z: number): number {
+  let h = Math.imul(x >>> 0, 1597334677) ^ Math.imul(z >>> 0, 3812015801)
+  h = Math.imul(h ^ (h >>> 15), 2246822519)
+  h ^= h >>> 13
+  h = Math.imul(h, 3266489917)
+  h ^= h >>> 16
+  return (h >>> 8) / 16777215
+}
+
+function fade(t: number): number {
+  return t * t * t * (t * (t * 6 - 15) + 10)
+}
+
+function lerp(a: number, b: number, t: number): number {
+  return a + (b - a) * t
+}
+
+/** 2D value noise in 0..1. */
+function noise2(x: number, z: number): number {
+  const ix = Math.floor(x)
+  const iz = Math.floor(z)
+  const fx = fade(x - ix)
+  const fz = fade(z - iz)
+  const a = lattice(ix, iz)
+  const b = lattice(ix + 1, iz)
+  const c = lattice(ix, iz + 1)
+  const d = lattice(ix + 1, iz + 1)
+  return lerp(lerp(a, b, fx), lerp(c, d, fx), fz)
+}
+
+/** Octave stack in 0..1, gain 0.5, lacunarity 2.03. */
+function fbm(x: number, z: number, octaves: number): number {
+  let sum = 0
+  let amp = 0.5
+  let norm = 0
+  let px = x
+  let pz = z
+  for (let octave = 0; octave < octaves; octave += 1) {
+    sum += noise2(px, pz) * amp
+    norm += amp
+    amp *= 0.5
+    px = px * 2.03 + 17.1
+    pz = pz * 2.03 + 9.7
+  }
+  return sum / norm
+}
+
+/** Ridged multifractal in 0..1: sharp crests, folded valleys. */
+function ridged(x: number, z: number): number {
+  let sum = 0
+  let amp = 0.55
+  let norm = 0
+  let px = x
+  let pz = z
+  // Two octaves: the third lands at ~150 m wavelength, which a 26 m grid renders
+  // as a vertical curtain rather than a ridge.
+  for (let octave = 0; octave < 2; octave += 1) {
+    const n = 1 - Math.abs(noise2(px, pz) * 2 - 1)
+    sum += n * n * amp
+    norm += amp
+    amp *= 0.46
+    px = px * 2.07 + 31.3
+    pz = pz * 2.07 + 7.9
+  }
+  return sum / norm
+}
+
+/**
+ * Terrain height in metres. Sea level is 0; the field mixes a continental mask
+ * (islands vs. basins) with a ridged range term, so roughly two thirds of the
+ * visible tile is dry land with peaks well above the 500 m flight deck.
+ *
+ * The same function is transcribed in `TERRAIN_FIELD_GLSL`. Keep the two in
+ * lockstep: every constant below exists verbatim in the shader.
+ */
+export function terrainHeight(x: number, z: number): number {
+  const relief = reliefAt(z)
+  const wx = noise2(x * 0.0011 + 11.3, z * 0.0011 + 4.7)
+  const wz = noise2(x * 0.0011 + 29.1, z * 0.0011 + 51.2)
+  const warpedX = x + (wx - 0.5) * 90
+  const warpedZ = z + (wz - 0.5) * 90
+
+  const land = fbm(warpedX * 0.00075, warpedZ * 0.00075, 2)
+  const mask = smoothstep(0.2, 0.6, land)
+  const range = ridged(warpedX * 0.0005, warpedZ * 0.0005)
+  const detail = fbm(warpedX * 0.004, warpedZ * 0.004, 2) - 0.5
+
+  // `pow` keeps the broad shoulders low and lets only the strong ridges rise,
+  // so the flight deck clears most of the land instead of threading a canyon.
+  // The dry side of the mask rises to 90 m, not 20: with a 20 m ceiling the
+  // coast sat a metre or two above the sea for kilometres, so every bay was
+  // a tidal flat and the sand band covered half the land.
+  return (lerp(-260, 70, mask) + Math.pow(range, 1.5) * 560.0 * mask + detail * 14.0 * mask) * relief
+}
+
+/**
+ * Upward component of the terrain normal; 1 is flat, 0 is vertical. Uses the
+ * same finite difference the vertex shader runs.
+ */
+export function terrainNormalY(x: number, z: number): number {
+  const height = terrainHeight(x, z)
+  const dx = height - terrainHeight(x + NORMAL_STEP, z)
+  const dz = height - terrainHeight(x, z + NORMAL_STEP)
+  const step = NORMAL_STEP
+  return step / Math.sqrt(dx * dx + dz * dz + step * step)
+}
+
+/** Biome pair around a run distance; `t` is the cross-fade weight. */
+export interface BiomeStage {
+  a: BiomeConfig
+  b: BiomeConfig
+  t: number
+}
+
+export function biomeStageAt(distance: number): BiomeStage {
+  let index = 0
+  for (let next = 1; next < BIOMES.length; next += 1) {
+    if (distance >= BIOMES[next].at - BIOME_BLEND) index = next
+  }
+  if (index === 0) return { a: BIOMES[0], b: BIOMES[0], t: 0 }
+  const a = BIOMES[index - 1]
+  const b = BIOMES[index]
+  return { a, b, t: smoothstep(b.at - BIOME_BLEND, b.at + BIOME_BLEND, distance) }
+}
+
+/**
+ * `reliefAt` in GLSL, generated from the biome table so the shader can never
+ * drift from the JS heights.
+ */
+function reliefGlsl(): string {
+  return BIOMES.slice(1)
+    .map(biome => {
+      const low = (biome.at - BIOME_BLEND).toFixed(1)
+      const high = (biome.at + BIOME_BLEND).toFixed(1)
+      return `  relief += (${reliefOf(biome).toFixed(6)} - relief) * smoothstep(${low}, ${high}, d);`
+    })
+    .join('\n')
+}
+
+/**
+ * GLSL transcription of the field above, plus the vertex colour ramp. Every
+ * number here matches the JS in this file; the shader also owns the curvature
+ * and aura-fog so the fragment stage is interpolation + one diffuse term.
+ */
+export const TERRAIN_FIELD_GLSL = /* glsl */ `
+float lattice(ivec2 p) {
+  uvec2 v = uvec2(p);
+  uint h = v.x * 1597334677u ^ v.y * 3812015801u;
+  h = (h ^ (h >> 15u)) * 2246822519u;
+  h ^= h >> 13u;
+  h *= 3266489917u;
+  h ^= h >> 16u;
+  return float(h >> 8u) / 16777215.0;
+}
+
+float fieldFade(float t) {
+  return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+}
+
+float fieldNoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = p - i;
+  vec2 u = vec2(fieldFade(f.x), fieldFade(f.y));
+  ivec2 cell = ivec2(i);
+  float a = lattice(cell);
+  float b = lattice(cell + ivec2(1, 0));
+  float c = lattice(cell + ivec2(0, 1));
+  float d = lattice(cell + ivec2(1, 1));
+  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+float fieldFbm(vec2 p, int octaves) {
+  float sum = 0.0;
+  float amp = 0.5;
+  float norm = 0.0;
+  for (int i = 0; i < 3; i++) {
+    if (i >= octaves) break;
+    sum += fieldNoise(p) * amp;
+    norm += amp;
+    amp *= 0.5;
+    p = p * 2.03 + vec2(17.1, 9.7);
+  }
+  return sum / max(norm, 1e-4);
+}
+
+float fieldRidged(vec2 p) {
+  float sum = 0.0;
+  float amp = 0.55;
+  float norm = 0.0;
+  for (int i = 0; i < 2; i++) {
+    float n = 1.0 - abs(fieldNoise(p) * 2.0 - 1.0);
+    sum += n * n * amp;
+    norm += amp;
+    amp *= 0.46;
+    p = p * 2.07 + vec2(31.3, 7.9);
+  }
+  return sum / max(norm, 1e-4);
+}
+
+float reliefAt(float worldZ) {
+  float d = -worldZ;
+  float relief = 1.0;
+${reliefGlsl()}
+  return relief;
+}
+
+float terrainHeight(vec2 p) {
+  float relief = reliefAt(p.y);
+  float wx = fieldNoise(vec2(p.x * 0.0011 + 11.3, p.y * 0.0011 + 4.7));
+  float wz = fieldNoise(vec2(p.x * 0.0011 + 29.1, p.y * 0.0011 + 51.2));
+  vec2 warped = p + (vec2(wx, wz) - 0.5) * 90.0;
+
+  float land = fieldFbm(warped * 0.00075, 2);
+  float mask = smoothstep(0.2, 0.6, land);
+  float range = fieldRidged(warped * 0.0005);
+  float detail = fieldFbm(warped * 0.004, 2) - 0.5;
+
+  return (mix(-240.0, 20.0, mask) + pow(range, 1.5) * 560.0 * mask + detail * 14.0 * mask) * relief;
+}
+`

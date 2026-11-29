@@ -1,4 +1,4 @@
-# Skycraft
+# Cloud Studies
 
 A mobile-first 3D flight over an endless procedural landscape. You pilot a hot
 air balloon with your thumb: drag anywhere and the balloon follows, while the
@@ -15,14 +15,26 @@ ground scrolls beneath and the speed keeps climbing.
 
 ## Stack
 
-- Vite + React 19 + TypeScript (strict)
-- three.js / @react-three/fiber, z-up local frame, metres
-- Custom volumetric cumulus pass (weather map × height profile × shape erosion,
-  Beer-Lambert extinction with a two-tap sun march), evaluated at scene scale so
-  individual clouds read whole
-- Procedural ridges: the same noise runs in the terrain vertex shader and on the
-  CPU for ground clearance
-
+- Vite + TypeScript (strict), vanilla DOM HUD, no UI framework
+- three.js; direct-to-canvas rendering only: MSAA in the default framebuffer,
+  ACES tone mapping, full device pixel ratio, no composer and no ping-pong
+- Terrain: one 5200 m grid, 200x200 segments (26 m step), snapped to the
+  camera, all relief computed in the vertex shader from a shared procedural
+  field (`TerrainField.ts` is the TS mirror used by gameplay). Per-biome
+  palettes cross-fade in the shader; the screen cost is a single draw call and
+  one grain tap from the shared cloud atlas
+- Sky: one full-screen quad. Analytic gradient, sun glow, horizon haze in the
+  terrain's own fog colour, and a two-tap cloud deck sampled from a pre-baked
+  noise atlas; nothing marches per pixel
+- Water: one plane, depth-driven turquoise-to-deep tint, shoreline foam and one
+  ripple-atlas tap
+- Scenery: instanced pines, broadleafs and boulders in a camera-following
+  window, one draw call per species
+- Obstacle clouds: four archetype pools drawn with four instanced meshes total,
+  soft half-lambert + sky-bounce + rim + distance haze in the shader, spherical
+  hitboxes inside the silhouettes
+- Pre-baked atlases (`NoiseTexture.ts`) for clouds, ripples and the turbulence
+  the balloon rides on: generated once at boot, three textures total
 ## Dev
 
 ```bash
@@ -35,7 +47,7 @@ pnpm build      # typecheck + production build
 
 Pushed to `main` builds and publishes through `.github/workflows/pages.yml`:
 
-https://henrygetz.github.io/skycraft/
+https://henrygetz.github.io/cloudstudies/
 
-The workflow sets `GITHUB_ACTIONS=true` so Vite builds with the `/skycraft/`
+The workflow sets `GITHUB_ACTIONS=true` so Vite builds with the `/cloudstudies/`
 base path.
