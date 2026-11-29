@@ -23,8 +23,15 @@ export const TILE_SIZE = 4160
 export const TILE_SEGMENTS = 160
 /** Grid step in metres; also the snap step of the scrolling mesh. */
 export const TILE_STEP = TILE_SIZE / TILE_SEGMENTS
-/** Plane curvature: `y -= CURVATURE * d^2` in metres, d = distance from focus. */
+/** Plane curvature: `y -= CURVATURE * max(0, d - CURVATURE_FLAT)^2`, metres. */
 export const CURVATURE = 0.000011
+/**
+ * Distance from the camera inside which curvature is *not* applied, metres.
+ * Bending the ground under the balloon is what made approaching hills pitch up
+ * like ocean swells; the near field is flat and every consumer uses this same
+ * 550 m threshold so the terrain, the sea and the trees cannot disagree.
+ */
+export const CURVATURE_FLAT = 550
 /** Half-width of a biome cross-fade, metres. */
 export const BIOME_BLEND = 300
 /** Sample spacing used for the finite-difference normal, metres. */
@@ -60,7 +67,7 @@ const RIDGE_POW = 1.8
 const DETAIL_SCALE = 0.004
 const DETAIL_AMP = 16
 const MICRO_SCALE = 0.011
-const MICRO_AMP = 4.5
+const MICRO_AMP = 2.2
 /**
  * Sea floor depth under the mask, and the dry-side rise above it. The floor
  * used to be -300 m against a 92 m coast: every shoreline was a 400 m wall.

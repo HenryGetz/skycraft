@@ -33,7 +33,7 @@ import { blendedBiomeAt } from './world/BiomeBlend'
 import { Birds } from './world/Birds'
 import { InstancedNature } from './world/InstancedNature'
 import { SEA_LEVEL, biomeStageAt, terrainHeight, type BiomeStage } from './world/TerrainField'
-import { TerrainMesh } from './world/TerrainMesh'
+import { TerrainStrips } from './world/TerrainStrips'
 import { WaterPlane } from './world/WaterPlane'
 import { HorizonSea } from './world/HorizonSea'
 import type { GraphicsTier, WeatherStateId } from './types'
@@ -80,8 +80,8 @@ async function boot(): Promise<void> {
   const rippleAtlas = createRippleTexture()
   loader.progress(0.3, 'raising the ridgelines')
 
-  const terrain = new TerrainMesh(cloudAtlas)
-  scene.add(terrain.mesh)
+  const terrain = new TerrainStrips(cloudAtlas)
+  for (const strip of terrain.meshes) scene.add(strip)
   const water = new WaterPlane(rippleAtlas)
   scene.add(water.mesh)
   const horizonSea = new HorizonSea()

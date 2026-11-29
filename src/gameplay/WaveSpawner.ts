@@ -28,6 +28,7 @@ export class WaveSpawner {
 
   private nextWaveAt = 240
   private weather: WeatherParams | null = null
+  private prefilled = false
 
   constructor(
     private readonly pool: ObstacleCloudPool,
@@ -52,6 +53,23 @@ export class WaveSpawner {
       this.track(entry, dt)
     }
 
+    if (!this.prefilled) {
+      this.prefilled = true
+      // Opening sky: three staggered banks downrange so the first frame already
+      // has weather in it instead of an empty corridor.
+      for (let i = 0; i < 3; i += 1) {
+        const lane = LANES[i % LANES.length]
+        this.pool.spawn(
+          i === 2 ? 'stratus' : 'thermal',
+          lane * CORRIDOR,
+          clampAltitude(state.altitude + (i - 1) * 120),
+          SPAWN_Z - i * 240,
+          weather,
+          1 + i * 0.12
+        )
+      }
+    }
+
     if (state.distance >= this.nextWaveAt) {
       this.spawnWave(weather)
       const spacing = Math.max(MIN_WAVE, BASE_WAVE - state.distance * 0.006)
@@ -61,6 +79,7 @@ export class WaveSpawner {
 
   reset(): void {
     this.pool.clear()
+    this.prefilled = false
     this.interior.depth = 0
     this.interior.storm = false
     this.nextWaveAt = this.controller.state.distance + 240
@@ -87,6 +106,24 @@ export class WaveSpawner {
         this.pool.spawn('cumulonimbus', x + side * spacing, y + (Math.random() - 0.4) * 40, spawnZ + 60 + Math.random() * 90, weather, 1.12)
         this.pool.spawn('cumulonimbus', x - side * spacing * 0.9, y + (Math.random() - 0.5) * 55, spawnZ + 130 + Math.random() * 90, weather, 1.08)
       }
+    }
+    // Keep the far field populated. Without this the only banks that exist are
+    // the ones inside the last 900 m, so the sky past the fog line is empty and
+    // the world reads as a corridor rather than as weather over a valley.
+    if (Math.random() < 0.85) {
+      const lane = LANES[Math.floor(Math.random() * LANES.length)]
+      const band = BANDS[Math.floor(Math.random() * BANDS.length)]
+      const kind = pickKind(false, weather)
+      const far = SPAWN_Z - 600 - Math.random() * 900
+      const backKind: ObstacleKind = kind === 'cumulonimbus' ? 'thermal' : kind
+      this.pool.spawn(
+        backKind,
+        lane * CORRIDOR * (0.7 + Math.random() * 0.6),
+        clampAltitude(this.controller.state.altitude + band * 2.2),
+        far,
+        weather,
+        1 + Math.random() * 0.3
+      )
     }
     // Occasionally block the middle band of the open lane too, leaving the
     // player a vertical choice instead of a pure lateral one.

@@ -8,7 +8,7 @@ import {
   type Camera
 } from 'three'
 
-import { CURVATURE, SEA_LEVEL } from './TerrainField'
+import { CURVATURE, CURVATURE_FLAT, SEA_LEVEL } from './TerrainField'
 
 /**
  * Far water: the ocean beyond the detailed water plane, out to twenty
@@ -28,6 +28,7 @@ const VERTEX = /* glsl */ `
 uniform vec2 uCenter;
 uniform vec2 uFocus;
 uniform float uCurvature;
+uniform float uFlatRange;
 uniform float uSeaLevel;
 
 varying vec3 vWorld;
@@ -35,7 +36,8 @@ varying vec3 vWorld;
 void main() {
   vec2 world = uCenter + position.xz;
   vec2 away = world - uFocus;
-  vWorld = vec3(world.x, uSeaLevel - uCurvature * dot(away, away), world.y);
+  float past = max(0.0, length(away) - uFlatRange);
+  vWorld = vec3(world.x, uSeaLevel - uCurvature * past * past, world.y);
   gl_Position = projectionMatrix * viewMatrix * vec4(vWorld, 1.0);
 }
 `
@@ -77,6 +79,7 @@ export class HorizonSea {
         uCenter: { value: new Vector2() },
         uFocus: { value: new Vector3() },
         uCurvature: { value: CURVATURE },
+        uFlatRange: { value: CURVATURE_FLAT },
         uSeaLevel: { value: SEA_LEVEL },
         uDeep: { value: new Color('#0b4b73') },
         uFogColor: { value: new Color('#cbd8e4') },

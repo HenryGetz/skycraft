@@ -1,7 +1,7 @@
 import { Color, Mesh, ShaderMaterial, Vector2, Vector3, type Camera, type Texture } from 'three'
 
 import { createRadialDisc } from './RadialDisc'
-import { CURVATURE, SEA_LEVEL, TERRAIN_FIELD_GLSL, terrainHeight } from './TerrainField'
+import { CURVATURE, CURVATURE_FLAT, SEA_LEVEL, TERRAIN_FIELD_GLSL, terrainHeight } from './TerrainField'
 
 /**
  * One water plane for the whole world.
@@ -22,6 +22,7 @@ ${TERRAIN_FIELD_GLSL}
 
 uniform vec2 uCenter;
 uniform float uCurvature;
+uniform float uFlatRange;
 uniform float uSeaLevel;
 uniform float uRadius;
 
@@ -34,7 +35,9 @@ void main() {
   vec2 local = position.xz;
   vec2 gridPos = uCenter + local;
   vec3 wp = vec3(gridPos.x, uSeaLevel, gridPos.y);
-  wp.y -= uCurvature * dot(local, local);
+  // Identical rule to the terrain: flat under the balloon, curved only beyond.
+  float past = max(0.0, length(local) - uFlatRange);
+  wp.y -= uCurvature * past * past;
   vDepth = max(0.0, uSeaLevel - terrainHeight(gridPos));
   vWorld = wp;
   gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
@@ -80,7 +83,10 @@ void main() {
   float fog = 1.0 - exp(-pow(distance * uFogDensity, 2.0));
   // Same rim ramp as the terrain, one uniform reaching both, so the sea and the
   // land dissolve into the horizon on the same curve.
-  fog = max(fog, smoothstep(uRadius * 0.52, uRadius * 0.9, distance));
+  // Fade into the same haze the land and the sky share by ~5 km: an unfogged
+  // mid-range sea under a fogged sky reads as a sheet of plastic.
+  fog = max(fog, smoothstep(1400.0, 4600.0, distance));
+  fog = max(fog, smoothstep(uRadius * 0.5, uRadius * 0.88, distance));
   color = mix(color, uFogColor, clamp(fog, 0.0, 1.0));
 
   gl_FragColor = vec4(color, 1.0);
@@ -107,6 +113,7 @@ export class WaterPlane {
       uniforms: {
         uCenter: { value: this.center },
         uCurvature: { value: CURVATURE },
+        uFlatRange: { value: CURVATURE_FLAT },
         uRadius: { value: WATER_RADIUS },
         uSeaLevel: { value: SEA_LEVEL },
         uRipple: { value: ripple },

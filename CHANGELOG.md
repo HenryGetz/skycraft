@@ -1,5 +1,46 @@
 # Changelog
 
+## 0.6.1
+
+- Cloud puffs: the atlas silhouettes are near-round for all four tiles (0.9-1.05
+  width:height) with a wide alpha feather and a radial mask that takes alpha to
+  exactly zero before the quad border, so no tile can show a straight edge. A
+  spawn-time clamp keeps every puff between 0.85 and 1.45 width:height no matter
+  what the blueprint asks for: diagonal ribbons and paper pancakes cannot be
+  built out of round puffs.
+- Clouds never sit on the ground: `spawn` clamps a bank to at least 55 m above
+  the terrain height at its world position (the puff Z is group-relative, so the
+  clearance check converts to world Z first).
+- Cloud draw order: puffs are sorted back-to-front by camera depth every frame
+  (insertion sort over <=20 puffs, no allocation) and written into instance
+  slots in that order. The per-puff shading moved into the puff data so the
+  permutation can never read a slot it already moved.
+- Cloud palettes: cumulus and shear get a sky-blue base (#c7d9ef / #cfe0f2) under
+  warm sunlit tops (#fffdf7 / #ffffff), stratus a deeper base (#9db8d8), storm
+  towers a slate #3b4d63 body. Alpha per puff drops 0.6 -> 0.5 and puffs count
+  15 -> 19 on cumulus, so a bank fuses into one mass instead of a wreath of
+  separate blobs. The haze window moves from 880/620 m to 1500/1050 m: the old
+  window flattened every bank inside the corridor into a white smear.
+- Sky population: a wave now also seeds one far bank at 1.4-1.9 km, and the
+  first frame spawns three staggered banks, so the field is populated out to the
+  fog line instead of holding only the last 900 m of weather.
+- Terrain: the height-backed normal stencil widens to two cells (one 29 m facet
+  was narrower than the 90 m micro octave, so isolated facets flipped away from
+  the sun); micro relief drops 4.5 -> 2.2 m for the same reason; the rock and
+  crease bands widen (0.86-0.34) so a single cliff sliver no longer paints a
+  dark diagonal streak across the meadow.
+- Terrain colour: the forest mask drops to 0.4x the grain frequency (100-400 m
+  woodland regions, mix 0.8 -> 0.62) - sampled at full rate its small end was
+  the hard 20 m ink blots - and two additional taps at 20-50 m break the
+  meadow up so the middle distance is not one poured green. Snow starts 150 m
+  below the old band and is grain-modulated instead of a hard white cap.
+- Water: the sea fades into the shared haze by ~4.6 km instead of staying teal
+  under a fogged sky (an unfogged mid-range sea is what read as plastic).
+- Nature: pines 800 -> 1400 (medium tier 800), broadleaf 110 -> 160, boulders
+  200 -> 90 at a colour that no longer reads as a hole, in a 900 m half-width
+  band instead of 1900 m so the same instance budget lands at four times the
+  density. Boulder scatter drops 14% -> 5.5% of cells.
+
 ## 0.6.0
 
 - Terrain field: one set of constants now generates both the JS height function

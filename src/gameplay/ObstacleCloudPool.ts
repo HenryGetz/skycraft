@@ -12,6 +12,7 @@ import {
 
 import type { GraphicsTier, WeatherParams } from '../types'
 import { createPuffAtlas } from './puffAtlas'
+import { terrainHeight } from '../world/TerrainField'
 
 export type ObstacleKind = 'cumulonimbus' | 'thermal' | 'stratus' | 'shear'
 
@@ -46,8 +47,29 @@ export interface Obstacle {
   yaw: number
   size: number
   fade: number
-  /** Puff transforms, yaw applied once at spawn. */
-  puffs: { x: number; y: number; z: number; sx: number; sy: number }[]
+  /**
+   * Puff transforms, yaw applied once at spawn, plus the per-puff shading that
+   * used to live only in the instance buffers. Keeping it here means the
+   * back-to-front sort can permute instance slots every frame without ever
+   * reading a value it already moved.
+   */
+  puffs: {
+    x: number
+    y: number
+    z: number
+    sx: number
+    sy: number
+    br: number
+    bg: number
+    bb: number
+    tr: number
+    tg: number
+    tb: number
+    inner: number
+    tile: number
+    spin: number
+    alpha: number
+  }[]
 }
 
 /**
@@ -84,16 +106,27 @@ const MAX_PUFFS = 20
  * so the bank only reads solid where three or four puffs stack; at 0.3 the
  * bright crowns dissolved into a bright sky and storms lost their anvils.
  */
-const PUFF_ALPHA = 0.6
+const PUFF_ALPHA = 0.5
+/**
+ * Billboard aspect window, width : height. A puff that is stretched past this
+ * reads as a diagonal ribbon or a paper pancake, so wide formations are built
+ * from many near-round puffs placed side by side and never from one long quad.
+ */
+const MIN_ASPECT = 0.85
+const MAX_ASPECT = 1.45
+/** Clouds may never sit on the grass like a chalk smear. */
+const MIN_CLOUD_CLEARANCE = 55
 /** Fair-play shrink so a near miss never reads as a hit. */
 const HITBOX_SHRINK = 0.88
 const DESPAWN_Y = -9000
 const DUST_TINT = new Color('#d8b184')
 const STORM_TINT = new Color('#334155')
 
-// Haze cross-fade window, metres of approach: 0 at 880, fully solid by 620.
-const HAZE_OFF = 880
-const HAZE_ON = 620
+// Haze cross-fade window, metres of approach: 0 at 1500, solid by 1050. The
+// old 880/620 window flattened every bank inside the corridor into a white
+// smear, which is precisely where its internal structure has to survive.
+const HAZE_OFF = 1500
+const HAZE_ON = 1050
 
 /**
  * Hazard clouds as soft billboard banks.
@@ -110,8 +143,8 @@ const ARCHETYPES: Record<ObstacleKind, Archetype> = {
   thermal: {
     spread: [46, 17, 22],
     core: 0.55,
-    base: '#cbd5e1',
-    top: '#fffbeb',
+    base: '#c7d9ef',
+    top: '#fffdf7',
     capacity: 8,
     tiles: [0, 0, 2, 0, 0, 2, 0, 3],
     puffs: [
@@ -126,17 +159,21 @@ const ARCHETYPES: Record<ObstacleKind, Archetype> = {
       { x: -17, y: 9, z: 0, rx: 12, ry: 10 },
       { x: 2, y: 12, z: 1, rx: 14, ry: 11 },
       { x: 19, y: 8, z: -2, rx: 11, ry: 9 },
-      { x: -6, y: 15, z: -1, rx: 8, ry: 7 },
-      { x: 10, y: 14, z: 2, rx: 7, ry: 6 },
-      { x: -36, y: -1, z: 0, rx: 10, ry: 6 },
-      { x: 37, y: -2, z: 1, rx: 9, ry: 6 }
+      { x: -6, y: 15, z: -1, rx: 11, ry: 10 },
+      { x: 10, y: 14, z: 2, rx: 10, ry: 9 },
+      { x: -36, y: -1, z: 0, rx: 13, ry: 8 },
+      { x: 37, y: -2, z: 1, rx: 12, ry: 8 },
+      { x: -20, y: 6, z: 2, rx: 14, ry: 11 },
+      { x: 22, y: 5, z: -2, rx: 13, ry: 10 },
+      { x: 0, y: -3, z: 0, rx: 18, ry: 9 },
+      { x: -28, y: 11, z: 1, rx: 10, ry: 9 }
     ]
   },
   // Sweeping shelf: long layered ellipsoids, thin height, wispy tails.
   stratus: {
     spread: [68, 9, 26],
     core: 0.6,
-    base: '#dbeafe',
+    base: '#9db8d8',
     top: '#ffffff',
     capacity: 8,
     tiles: [1, 1, 1, 1, 3, 1, 1, 3],
@@ -163,7 +200,7 @@ const ARCHETYPES: Record<ObstacleKind, Archetype> = {
   cumulonimbus: {
     spread: [46, 62, 30],
     core: 0.42,
-    base: '#334155',
+    base: '#3b4d63',
     top: '#e2e8f0',
     capacity: 8,
     tiles: [2, 2, 0, 2, 0, 2, 1, 1],
@@ -192,25 +229,29 @@ const ARCHETYPES: Record<ObstacleKind, Archetype> = {
   },
   // Crosswind ribbons: elongated, diagonal, silver.
   shear: {
-    spread: [58, 10, 18],
+    spread: [58, 14, 18],
     core: 0.6,
-    base: '#cbd5e1',
-    top: '#e2e8f0',
+    base: '#cfe0f2',
+    top: '#ffffff',
     capacity: 8,
     tiles: [3, 3, 1, 3, 3, 1, 3, 1],
     puffs: [
-      { x: -44, y: 4, z: 0, rx: 22, ry: 4 },
-      { x: -26, y: 5, z: 2, rx: 24, ry: 4 },
-      { x: -6, y: 4, z: -2, rx: 26, ry: 4.5 },
-      { x: 14, y: 3, z: 1, rx: 26, ry: 4.5 },
-      { x: 34, y: 2, z: -1, rx: 24, ry: 4 },
-      { x: 52, y: 1, z: 2, rx: 20, ry: 3.6 },
-      { x: -36, y: -3, z: -3, rx: 18, ry: 3 },
-      { x: -12, y: -4, z: 3, rx: 20, ry: 3.2 },
-      { x: 12, y: -4.5, z: 0, rx: 18, ry: 3 },
-      { x: 34, y: -5, z: -2, rx: 16, ry: 2.8 },
-      { x: 0, y: 8.5, z: 1, rx: 20, ry: 2.6 },
-      { x: 26, y: 8, z: -1, rx: 16, ry: 2.4 }
+      { x: -46, y: 6, z: 0, rx: 13, ry: 11 },
+      { x: -30, y: 7.5, z: 2, rx: 12, ry: 11 },
+      { x: -14, y: 6, z: -2, rx: 13, ry: 12 },
+      { x: 2, y: 5, z: 1, rx: 14, ry: 12 },
+      { x: 18, y: 4, z: -1, rx: 13, ry: 11 },
+      { x: 34, y: 3, z: 2, rx: 12, ry: 10 },
+      { x: 50, y: 2, z: -2, rx: 11, ry: 9 },
+      { x: -38, y: -2, z: -1, rx: 11, ry: 9 },
+      { x: -20, y: -3, z: 2, rx: 12, ry: 10 },
+      { x: -4, y: -3.5, z: -1, rx: 13, ry: 10 },
+      { x: 12, y: -4, z: 1, rx: 12, ry: 10 },
+      { x: 28, y: -4.5, z: -2, rx: 11, ry: 9 },
+      { x: 44, y: -4, z: 2, rx: 10, ry: 8 },
+      { x: -8, y: 10, z: 0, rx: 10, ry: 9 },
+      { x: 24, y: 8.5, z: -1, rx: 9, ry: 8 },
+      { x: 6, y: 0, z: 0, rx: 14, ry: 12 }
     ]
   }
 }
@@ -360,6 +401,10 @@ export class ObstacleCloudPool {
   private readonly baseColor = new Color()
   private readonly topColor = new Color()
 
+  // Back-to-front sort scratch: no allocation, no closures, one entry at a time.
+  private readonly sortKey = new Float32Array(MAX_PUFFS)
+  private readonly sortOrder = new Uint8Array(MAX_PUFFS)
+
   constructor(_tier: GraphicsTier) {
     const kinds = Object.keys(ARCHETYPES) as ObstacleKind[]
     const total = kinds.reduce((sum, kind) => sum + ARCHETYPES[kind].capacity, 0)
@@ -495,19 +540,56 @@ export class ObstacleCloudPool {
       const x = entry.cloud.position.x
       const y = entry.cloud.position.y
       const z = entry.cloud.position.z
-      for (let i = 0; i < entry.puffs.length; i += 1) {
-        const puff = entry.puffs[i]
+      const puffs = entry.puffs
+      const count = puffs.length
+      const order = this.sortOrder
+      const keys = this.sortKey
+
+      // Back-to-front by camera depth. Puffs of one cloud are the ones that
+      // actually overlap on screen, so ordering them is what removes the hard
+      // alpha-cut seams when a bank drifts past the lens.
+      const cloudZ = z + this.group.position.z
+      for (let i = 0; i < count; i += 1) {
+        keys[i] = camera.position.z - (cloudZ + puffs[i].z)
+        order[i] = i
+      }
+      // Insertion sort, farthest first: tiny n and already almost ordered.
+      for (let i = 1; i < count; i += 1) {
+        const held = order[i]
+        const key = keys[held]
+        let j = i - 1
+        while (j >= 0 && keys[order[j]] < key) {
+          order[j + 1] = order[j]
+          j -= 1
+        }
+        order[j + 1] = held
+      }
+
+      for (let i = 0; i < count; i += 1) {
+        const puff = puffs[order[i]]
         const instance = entry.base + i
         const offset = instance * 16
+        this.matrices[offset] = puff.sx
+        this.matrices[offset + 5] = puff.sy
         this.matrices[offset + 12] = x + puff.x
         this.matrices[offset + 13] = y + puff.y
         this.matrices[offset + 14] = z + puff.z
-        if (fadeChanged) this.iFade[instance] = fade
-        if (glowChanged) this.iFlash[instance] = glow
+        this.iBase[instance * 3] = puff.br
+        this.iBase[instance * 3 + 1] = puff.bg
+        this.iBase[instance * 3 + 2] = puff.bb
+        this.iTop[instance * 3] = puff.tr
+        this.iTop[instance * 3 + 1] = puff.tg
+        this.iTop[instance * 3 + 2] = puff.tb
+        this.iInner[instance] = puff.inner
+        this.iTile[instance] = puff.tile
+        this.iSpin[instance] = puff.spin
+        this.iAlpha[instance] = puff.alpha
+        this.iFade[instance] = fade
+        this.iFlash[instance] = glow
       }
       matricesDirty = true
-      if (fadeChanged) fadeDirty = true
-      if (glowChanged) flashDirty = true
+      fadeDirty = true
+      flashDirty = true
     }
 
     if (matricesDirty) this.mesh.instanceMatrix.needsUpdate = true
@@ -539,8 +621,12 @@ export class ObstacleCloudPool {
     entry.yaw = Math.random() * Math.PI * 2
     entry.size = (0.9 + Math.random() * 0.2) * Math.min(scale, 1.4)
     entry.halfExtent.set(archetype.spread[0], archetype.spread[1], archetype.spread[2]).multiplyScalar(entry.size * HITBOX_SHRINK)
-    entry.cloud.position.set(x, y, z)
-    entry.position.set(x, y, z)
+    // World Z, because the cloud Z is relative to the scrolling cloud group.
+    const worldZ = z + this.group.position.z
+    const ground = terrainHeight(x, worldZ)
+    const lifted = Math.max(y, ground + MIN_CLOUD_CLEARANCE)
+    entry.cloud.position.set(x, lifted, z)
+    entry.position.set(x, lifted, z)
 
     // Weather grading: storms pull the bank into slate, dust warms it.
     const dark = 1 - weather.skyDarkness * 0.45
@@ -570,20 +656,36 @@ export class ObstacleCloudPool {
       const puff = puffs[i]
       const spin = Math.random() * Math.PI * 2
       const jitter = 0.92 + Math.random() * 0.16
+      const sx = puff.rx * entry.size * jitter
+      // Keep width : height inside 0.85..1.45 whatever the blueprint says.
+      const sy = Math.min(Math.max(puff.ry * entry.size * jitter, sx / MAX_ASPECT), sx / MIN_ASPECT)
+      const inner = (puff.y - minY) / span
+      const alpha = PUFF_ALPHA * (0.85 + Math.random() * 0.3)
       entry.puffs.push({
         x: (puff.x * cos - puff.z * sin) * entry.size,
         y: puff.y * entry.size,
         z: (puff.x * sin + puff.z * cos) * entry.size,
-        sx: puff.rx * entry.size * jitter,
-        sy: puff.ry * entry.size * jitter
+        sx,
+        sy,
+        br: this.baseColor.r,
+        bg: this.baseColor.g,
+        bb: this.baseColor.b,
+        tr: this.topColor.r,
+        tg: this.topColor.g,
+        tb: this.topColor.b,
+        inner,
+        tile: archetype.tiles[i % archetype.tiles.length],
+        spin,
+        alpha
       })
 
+      // First-frame values; update() re-writes every slot in depth order.
       const instance = entry.base + i
-      this.writeInstanceBase(instance, entry.puffs[i].sx, entry.puffs[i].sy)
-      this.iInner[instance] = (puff.y - minY) / span
-      this.iTile[instance] = archetype.tiles[i % archetype.tiles.length]
+      this.writeInstanceBase(instance, sx, sy)
+      this.iInner[instance] = inner
+      this.iTile[instance] = entry.puffs[i].tile
       this.iSpin[instance] = spin
-      this.iAlpha[instance] = PUFF_ALPHA * (0.85 + Math.random() * 0.3)
+      this.iAlpha[instance] = alpha
       this.iBase[instance * 3] = this.baseColor.r
       this.iBase[instance * 3 + 1] = this.baseColor.g
       this.iBase[instance * 3 + 2] = this.baseColor.b

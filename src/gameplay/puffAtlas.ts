@@ -10,7 +10,7 @@ export const PUFF_TILES = 4
 const ATLAS_SIZE = 512
 const TILE_SIZE = ATLAS_SIZE / 2
 // Bilinear sampling of neighbouring tiles must never pick up a stray texel.
-const BORDER = 2
+const BORDER = 6
 const OCTAVES = 5
 const LACUNARITY = 2
 const GAIN = 0.5
@@ -35,17 +35,17 @@ type PuffSpec = {
 
 const SPECS: readonly PuffSpec[] = [
   // 0: round billowing cumulus, lumpy cauliflower silhouette, several inner lobes.
-  { halfW: 0.78, halfH: 0.7, angle: 0, freqX: 4.2, freqY: 4.2, warp: 1.2,
-    thickness: 1.5, rough: 0.85, feather: 0.3, minLite: 0.42, baseCut: 2, seed: 17 },
-  // 1: wide 2.1:1 stratus shelf with a flat underside.
-  { halfW: 0.9, halfH: 0.42, angle: 0, freqX: 5.2, freqY: 8.5, warp: 1,
-    thickness: 1.7, rough: 0.65, feather: 0.3, minLite: 0.4, baseCut: 0.72, seed: 71 },
-  // 2: tall 0.8:1 dome for a rising storm tower.
-  { halfW: 0.6, halfH: 0.76, angle: 0, freqX: 4, freqY: 4.4, warp: 1.15,
-    thickness: 1.5, rough: 0.9, feather: 0.32, minLite: 0.42, baseCut: 2, seed: 131 },
-  // 3: thin diagonal wind streak, feathered along its length.
-  { halfW: 0.97, halfH: 0.34, angle: 0.62, freqX: 2.6, freqY: 3.9, warp: 1.9,
-    thickness: 1.05, rough: 0.95, feather: 0.22, minLite: 0.22, baseCut: 2, seed: 211 }
+  { halfW: 0.72, halfH: 0.7, angle: 0, freqX: 4.2, freqY: 4.2, warp: 1.1,
+    thickness: 1.5, rough: 0.62, feather: 0.2, minLite: 0.5, baseCut: 2, seed: 17 },
+  // 1: soft shelf puff: broad, slightly flat underside, feathery crown.
+  { halfW: 0.76, halfH: 0.66, angle: 0, freqX: 4.6, freqY: 5.6, warp: 1,
+    thickness: 1.6, rough: 0.5, feather: 0.2, minLite: 0.5, baseCut: 0.8, seed: 71 },
+  // 2: tall dome for a rising storm tower.
+  { halfW: 0.66, halfH: 0.72, angle: 0, freqX: 4, freqY: 4.2, warp: 1.1,
+    thickness: 1.5, rough: 0.6, feather: 0.2, minLite: 0.5, baseCut: 2, seed: 131 },
+  // 3: airy wisp, a couple of soft tendrils instead of a stone rim.
+  { halfW: 0.74, halfH: 0.68, angle: 0.4, freqX: 3.2, freqY: 3.6, warp: 1.4,
+    thickness: 1.3, rough: 0.45, feather: 0.18, minLite: 0.42, baseCut: 2, seed: 211 }
 ]
 
 function smoothstep(edge0: number, edge1: number, x: number): number {
@@ -116,11 +116,16 @@ function tileAlpha(spec: PuffSpec, lx: number, ly: number): number {
   let field = (1 - radius) * spec.thickness
   field += (coarse - 0.5) * spec.rough + (fine - 0.5) * spec.feather
   field -= smoothstep(spec.baseCut - 0.06, spec.baseCut + 0.06, ry) * 2
-  const edge = smoothstep(-0.04, 0.09, field)
+  // Feather the silhouette: a narrow hard band is what made close puffs read
+  // as cut paper. The window is wide (0.3 in field units) and the radial mask
+  // below takes the alpha to exactly zero before the quad border.
+  const edge = smoothstep(-0.12, 0.22, field)
   if (edge <= 0) return 0
 
   const density = spec.minLite + (1 - spec.minLite) * smoothstep(0.3, 0.78, lobe)
-  const a = edge * density
+  // Guarantees the sprite never touches its quad edge, in any direction.
+  const rim = 1 - smoothstep(0.70, 0.98, radius)
+  const a = edge * density * rim
   return a <= 0.004 ? 0 : Math.round(a * 255)
 }
 

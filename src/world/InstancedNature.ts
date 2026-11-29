@@ -19,7 +19,7 @@ import {
 } from 'three'
 
 import type { GraphicsTier } from '../types'
-import { CURVATURE, SEA_LEVEL, reliefAt, terrainHeight, terrainNormalY } from './TerrainField'
+import { CURVATURE, CURVATURE_FLAT, SEA_LEVEL, reliefAt, terrainHeight, terrainNormalY } from './TerrainField'
 
 /**
  * Forest and boulders for the whole visible world, glued to the shared height
@@ -34,9 +34,9 @@ import { CURVATURE, SEA_LEVEL, reliefAt, terrainHeight, terrainNormalY } from '.
  */
 
 /** Half-width of the scatter band, metres. */
-const BAND_HALF_WIDTH = 1900
+const BAND_HALF_WIDTH = 900
 /** Depth of the band ahead of the camera, metres. */
-const BAND_FAR = 1200
+const BAND_FAR = 900
 /** Rows kept behind the camera, metres. */
 const BAND_BACK = 200
 /** Cells examined per update; the hard CPU ceiling. */
@@ -70,8 +70,8 @@ interface TierBudget {
 }
 
 const TIER_BUDGET: Record<GraphicsTier, TierBudget> = {
-  high: { pines: 800, broadleaf: 110, boulders: 200, cell: 30 },
-  medium: { pines: 420, broadleaf: 60, boulders: 120, cell: 44 }
+  high: { pines: 1400, broadleaf: 160, boulders: 90, cell: 30 },
+  medium: { pines: 800, broadleaf: 90, boulders: 60, cell: 44 }
 }
 
 interface Pool {
@@ -150,7 +150,7 @@ export class InstancedNature {
     this.pools = [
       build('nature-pines', this.treeGeometry, preset.pines, [16, 26], PINE_HEIGHT, true),
       build('nature-broadleaf', this.broadleafGeometry, preset.broadleaf, [7, 12], BROADLEAF_HEIGHT, true),
-      build('nature-boulders', this.boulderGeometry, preset.boulders, [1.5, 5], BOULDER_WIDTH, false)
+      build('nature-boulders', this.boulderGeometry, preset.boulders, [1.6, 3.6], BOULDER_WIDTH, false)
     ]
 
     this.rowIndex = new Int32Array(this.rings).fill(-1)
@@ -169,6 +169,7 @@ export class InstancedNature {
     for (const shader of this.shaders) {
       shader.uFocus.value = this.focus
       shader.uCurvature.value = CURVATURE
+      shader.uFlatRange.value = CURVATURE_FLAT
     }
 
     if (biomeId !== this.biome) {
@@ -274,7 +275,7 @@ export class InstancedNature {
         }
       }
 
-      if (roll >= 0.86) {
+      if (roll >= 0.945) {
         const x = (cx + 0.5) * cell
         const z = (row + 0.5) * cell
         const ground = terrainHeight(x, z)
@@ -376,6 +377,7 @@ export class InstancedNature {
 interface CurvatureUniforms {
   uFocus: { value: Vector2 }
   uCurvature: { value: number }
+  uFlatRange: { value: number }
 }
 
 /**
@@ -389,17 +391,20 @@ function applyCurvature(
 ): void {
   const uniforms: CurvatureUniforms = {
     uFocus: { value: focus },
-    uCurvature: { value: CURVATURE }
+    uCurvature: { value: CURVATURE },
+    uFlatRange: { value: CURVATURE_FLAT }
   }
   shaders.push(uniforms)
   material.onBeforeCompile = (shader: WebGLProgramParametersWithUniforms) => {
     shader.uniforms.uFocus = uniforms.uFocus
     shader.uniforms.uCurvature = uniforms.uCurvature
+    shader.uniforms.uFlatRange = uniforms.uFlatRange
     shader.vertexShader = shader.vertexShader
       .replace(
         'void main() {',
         `uniform vec2 uFocus;
 uniform float uCurvature;
+uniform float uFlatRange;
 
 void main() {`
       )
@@ -411,7 +416,9 @@ void main() {`
 #endif
 worldPosition = modelMatrix * worldPosition;
 vec2 away = worldPosition.xz - uFocus.xy;
-worldPosition.y -= uCurvature * dot(away, away);
+// Same flat-zone rule as the terrain: trees never ride a bending near field.
+float past = max(0.0, length(away) - uFlatRange);
+worldPosition.y -= uCurvature * past * past;
 vec4 mvPosition = viewMatrix * worldPosition;
 gl_Position = projectionMatrix * mvPosition;`
       )
@@ -439,7 +446,7 @@ function broadleafTint(color: Color, roll: number): void {
 
 function boulderTint(color: Color, roll: number): void {
   // Stone, not snow: at 0.55-0.95 a boulder reads as a white card on the ridge.
-  const shade = 0.3 + roll * 0.22
+  const shade = 0.42 + roll * 0.2
   color.setRGB(shade, shade * 0.98, shade * 0.94)
 }
 
